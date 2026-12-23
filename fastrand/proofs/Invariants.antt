@@ -1,0 +1,66 @@
+-- Copyright 2026 The fastrand-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.fastrand.crate.given use impl-Rng-fill-given, impl-Rng-choose_places-given, impl-Rng-choose_multiple-given, impl-Rng-shuffle-given, impl-Rng-gen_mod_u32-given, impl-Rng-gen_mod_u64-given, impl-Rng-gen_mod_u128-given
+from Rattle.fastrand.crate.proofs.Draws use Drawn
+from Rattle.fastrand.specs use advanced, AllBelow, Steps, after, byte_at, upto, word, Shuffled, high_part, low_part, threshold, w32, w64, w128
+from std.Path use ◌≡◌
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌%◌, ◌≤◌
+from RattleGenerated.Prelude use Some, length, take, ◌++◌
+from native.List use get_elem?
+from std.List use map
+
+abbrev pub impl-Rng-gen_mod_u32 {𝓁} : impl-Rng-gen_mod_u32-given {𝓁, _}
+impl-Rng-gen_mod_u32 = record {
+  loop-lo = λ now. Drawn w32 now.n now.args.self.old now.r now.self.old
+    × (now.hi ≡ high_part w32 now.n now.r) × (now.lo ≡ low_part w32 now.n now.r) × (now.t ≡ threshold w32 now.n);
+  loop-lo-measure = λ _. 0;
+}
+
+abbrev pub impl-Rng-gen_mod_u64 {𝓁} : impl-Rng-gen_mod_u64-given {𝓁, _}
+impl-Rng-gen_mod_u64 = record {
+  loop-lo = λ now. Drawn w64 now.n now.args.self.old now.r now.self.old
+    × (now.hi ≡ high_part w64 now.n now.r) × (now.lo ≡ low_part w64 now.n now.r) × (now.t ≡ threshold w64 now.n);
+  loop-lo-measure = λ _. 0;
+}
+
+abbrev pub impl-Rng-gen_mod_u128 {𝓁} : impl-Rng-gen_mod_u128-given {𝓁, _}
+impl-Rng-gen_mod_u128 = record {
+  loop-lo = λ now. Drawn w128 now.n now.args.self.old now.r now.self.old
+    × (now.hi ≡ high_part w128 now.n now.r) × (now.lo ≡ low_part w128 now.n now.r) × (now.t ≡ threshold w128 now.n);
+  loop-lo-measure = λ _. 0;
+}
+
+abbrev pub impl-Rng-shuffle {𝓁} : (generics : _) → impl-Rng-shuffle-given {𝓁, _} generics
+impl-Rng-shuffle generics = record {
+  loop-i = λ now. Shuffled now.i now.args.slice.old now.args.self.old now.slice.old now.self.old;
+}
+
+abbrev pub impl-Rng-fill {𝓁} : impl-Rng-fill-given {𝓁, _}
+impl-Rng-fill = record {
+  loop-i = λ now. (now.i ≤ now.len) × (now.len ≡ length now.args.slice.old)
+    × (now.self.old ≡ advanced ((now.i + 7) / 8) now.args.self.old)
+    × (¬ (now.i % 8 ≡ 0) → now.word ≡ word (now.i / 8) now.args.self.old)
+    × ((j : ℕ) → j < now.i → get_elem? now.slice.old j ≡ Some (byte_at now.args.self.old j));
+  loop-i-measure = λ now. now.len - now.i;
+}
+
+abbrev pub impl-Rng-choose_places {𝓁} : impl-Rng-choose_places-given {𝓁, _}
+impl-Rng-choose_places = record {
+  loop-i = λ now. (now.reservoir ≡ upto now.i) × (now.i ≤ now.n) × (now.i ≤ now.amount) × (now.self.old ≡ now.args.self.old);
+  loop-i-measure = λ _. 0;
+  loop-j = λ now. (now.amount ≤ now.j) × (now.j ≤ now.n) × (length now.reservoir ≡ now.amount)
+    × Steps now.amount (now.j - now.amount) now.args.self.old now.reservoir now.self.old;
+  loop-j-measure = λ _. 0;
+}
+
+abbrev pub impl-Rng-choose_multiple {𝓁} : (generics : _) → impl-Rng-choose_multiple-given {𝓁, _} generics
+impl-Rng-choose_multiple generics = record {
+  loop-i = λ now. (now.i ≤ now.count) × (now.count ≡ length now.places)
+    × (map Some now.chosen ≡ map (λ p. get_elem? now.source.now p) (take now.i now.places))
+    × AllBelow (length now.source.now) now.places;
+  loop-i-measure = λ _. 0;
+}

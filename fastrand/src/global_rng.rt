@@ -1,0 +1,384 @@
+// Copyright 2026 The fastrand-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The global functions: one generator for each thread, seeded from the clock.
+
+use crate::Rng;
+use std::cell::Cell;
+use std::ops::RangeBounds;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// The seed if the clock can't be read, as in the crate
+const DEFAULT_RNG_SEED: u64 = 0xef6f79ed30ba75a;
+
+/// Tells threads apart, where the crate hashes the thread's id
+static THREADS: AtomicU64 = AtomicU64::new(0);
+
+std::thread_local! {
+    // Empty until the thread first asks: then it is seeded from the clock, as the crate's is when first used.
+    static RNG: Cell<Option<Rng>> = const { Cell::new(None) };
+}
+
+/// This thread's generator, taken out of its cell; seeded now if it is the first use
+#[partial]
+#[unconfined]
+fn take(cell: &Cell<Option<Rng>>) -> Rng {
+    match cell.take() {
+        Some(rng) => rng,
+        None => Rng::with_seed(random_seed()),
+    }
+}
+
+/// A seed from the clock and the thread's number. The crate hashes the time and the thread's id instead.
+#[partial]
+#[unconfined]
+fn random_seed() -> u64 {
+    let thread = THREADS.fetch_add(1, Ordering::Relaxed);
+    match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(since) => {
+            let nanos = since.as_nanos();
+            let low = (nanos % (1u128 << 64)) as u64;
+            let mut mixer = Rng::with_seed(low ^ thread.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            mixer.fork().get_seed()
+        }
+        Err(_) => DEFAULT_RNG_SEED,
+    }
+}
+
+/// Sets the seed of this thread's generator.
+#[partial]
+#[unconfined]
+pub fn seed(seed: u64) {
+    RNG.with(|cell| cell.set(Some(Rng::with_seed(seed))))
+}
+
+/// The seed of this thread's generator
+#[partial]
+#[unconfined]
+pub fn get_seed() -> u64 {
+    RNG.with(move |cell| {
+        let mut rng = take(cell);
+        let value = rng.get_seed();
+        cell.set(Some(rng));
+        value
+    })
+}
+
+/// A random `bool`
+#[partial]
+#[unconfined]
+pub fn bool() -> bool {
+    RNG.with(move |cell| {
+        let mut rng = take(cell);
+        let value = rng.bool();
+        cell.set(Some(rng));
+        value
+    })
+}
+
+/// A random character, as `Rng::alphabetic` gives it
+#[partial]
+#[unconfined]
+pub fn alphabetic() -> char {
+    RNG.with(move |cell| {
+        let mut rng = take(cell);
+        let value = rng.alphabetic();
+        cell.set(Some(rng));
+        value
+    })
+}
+
+/// A random character, as `Rng::alphanumeric` gives it
+#[partial]
+#[unconfined]
+pub fn alphanumeric() -> char {
+    RNG.with(move |cell| {
+        let mut rng = take(cell);
+        let value = rng.alphanumeric();
+        cell.set(Some(rng));
+        value
+    })
+}
+
+/// A random character, as `Rng::lowercase` gives it
+#[partial]
+#[unconfined]
+pub fn lowercase() -> char {
+    RNG.with(move |cell| {
+        let mut rng = take(cell);
+        let value = rng.lowercase();
+        cell.set(Some(rng));
+        value
+    })
+}
+
+/// A random character, as `Rng::uppercase` gives it
+#[partial]
+#[unconfined]
+pub fn uppercase() -> char {
+    RNG.with(move |cell| {
+        let mut rng = take(cell);
+        let value = rng.uppercase();
+        cell.set(Some(rng));
+        value
+    })
+}
+
+/// A random digit in this base
+#[partial]
+#[unconfined]
+pub fn digit(base: u32) -> char {
+    RNG.with(move |cell| {
+        let mut rng = take(cell);
+        let value = rng.digit(base);
+        cell.set(Some(rng));
+        value
+    })
+}
+
+/// An item at random, or `None` if there are none
+#[partial]
+#[unconfined]
+pub fn choice<'a, T>(items: &'a [T]) -> Option<&'a T> {
+    RNG.with(move |cell| {
+        let mut rng = take(cell);
+        let value = rng.choice(items);
+        cell.set(Some(rng));
+        value
+    })
+}
+
+/// Shuffles the slice.
+#[partial]
+#[unconfined]
+pub fn shuffle<T>(slice: &mut [T]) {
+    RNG.with(move |cell| {
+        let mut rng = take(cell);
+        let value = rng.shuffle(slice);
+        cell.set(Some(rng));
+        value
+    })
+}
+
+/// Fills the slice with random bytes.
+#[partial]
+#[unconfined]
+pub fn fill(slice: &mut [u8]) {
+    RNG.with(move |cell| {
+        let mut rng = take(cell);
+        let value = rng.fill(slice);
+        cell.set(Some(rng));
+        value
+    })
+}
+
+/// `amount` items at different places
+#[partial]
+#[unconfined]
+pub fn choose_multiple<T: Copy>(source: &[T], amount: usize) -> Vec<T> {
+    RNG.with(move |cell| {
+        let mut rng = take(cell);
+        let value = rng.choose_multiple(source, amount);
+        cell.set(Some(rng));
+        value
+    })
+}
+
+/// A random `u8` in the range. It panics if the range is empty.
+#[partial]
+#[unconfined]
+pub fn u8<R: RangeBounds<u8> + Drop>(range: R) -> u8 {
+    RNG.with(move |cell| {
+        let mut rng = take(cell);
+        let value = rng.u8(range);
+        cell.set(Some(rng));
+        value
+    })
+}
+
+/// A random `i8` in the range. It panics if the range is empty.
+#[partial]
+#[unconfined]
+pub fn i8<R: RangeBounds<i8> + Drop>(range: R) -> i8 {
+    RNG.with(move |cell| {
+        let mut rng = take(cell);
+        let value = rng.i8(range);
+        cell.set(Some(rng));
+        value
+    })
+}
+
+/// A random `u16` in the range. It panics if the range is empty.
+#[partial]
+#[unconfined]
+pub fn u16<R: RangeBounds<u16> + Drop>(range: R) -> u16 {
+    RNG.with(move |cell| {
+        let mut rng = take(cell);
+        let value = rng.u16(range);
+        cell.set(Some(rng));
+        value
+    })
+}
+
+/// A random `i16` in the range. It panics if the range is empty.
+#[partial]
+#[unconfined]
+pub fn i16<R: RangeBounds<i16> + Drop>(range: R) -> i16 {
+    RNG.with(move |cell| {
+        let mut rng = take(cell);
+        let value = rng.i16(range);
+        cell.set(Some(rng));
+        value
+    })
+}
+
+/// A random `u32` in the range. It panics if the range is empty.
+#[partial]
+#[unconfined]
+pub fn u32<R: RangeBounds<u32> + Drop>(range: R) -> u32 {
+    RNG.with(move |cell| {
+        let mut rng = take(cell);
+        let value = rng.u32(range);
+        cell.set(Some(rng));
+        value
+    })
+}
+
+/// A random `i32` in the range. It panics if the range is empty.
+#[partial]
+#[unconfined]
+pub fn i32<R: RangeBounds<i32> + Drop>(range: R) -> i32 {
+    RNG.with(move |cell| {
+        let mut rng = take(cell);
+        let value = rng.i32(range);
+        cell.set(Some(rng));
+        value
+    })
+}
+
+/// A random `u64` in the range. It panics if the range is empty.
+#[partial]
+#[unconfined]
+pub fn u64<R: RangeBounds<u64> + Drop>(range: R) -> u64 {
+    RNG.with(move |cell| {
+        let mut rng = take(cell);
+        let value = rng.u64(range);
+        cell.set(Some(rng));
+        value
+    })
+}
+
+/// A random `i64` in the range. It panics if the range is empty.
+#[partial]
+#[unconfined]
+pub fn i64<R: RangeBounds<i64> + Drop>(range: R) -> i64 {
+    RNG.with(move |cell| {
+        let mut rng = take(cell);
+        let value = rng.i64(range);
+        cell.set(Some(rng));
+        value
+    })
+}
+
+/// A random `u128` in the range. It panics if the range is empty.
+#[partial]
+#[unconfined]
+pub fn u128<R: RangeBounds<u128> + Drop>(range: R) -> u128 {
+    RNG.with(move |cell| {
+        let mut rng = take(cell);
+        let value = rng.u128(range);
+        cell.set(Some(rng));
+        value
+    })
+}
+
+/// A random `i128` in the range. It panics if the range is empty.
+#[partial]
+#[unconfined]
+pub fn i128<R: RangeBounds<i128> + Drop>(range: R) -> i128 {
+    RNG.with(move |cell| {
+        let mut rng = take(cell);
+        let value = rng.i128(range);
+        cell.set(Some(rng));
+        value
+    })
+}
+
+/// A random `usize` in the range. It panics if the range is empty.
+#[partial]
+#[unconfined]
+pub fn usize<R: RangeBounds<usize> + Drop>(range: R) -> usize {
+    RNG.with(move |cell| {
+        let mut rng = take(cell);
+        let value = rng.usize(range);
+        cell.set(Some(rng));
+        value
+    })
+}
+
+/// A random `isize` in the range. It panics if the range is empty.
+#[partial]
+#[unconfined]
+pub fn isize<R: RangeBounds<isize> + Drop>(range: R) -> isize {
+    RNG.with(move |cell| {
+        let mut rng = take(cell);
+        let value = rng.isize(range);
+        cell.set(Some(rng));
+        value
+    })
+}
+
+/// A random `char` in the range. It panics if the range is empty.
+#[partial]
+#[unconfined]
+pub fn char<R: RangeBounds<char> + Drop>(range: R) -> char {
+    RNG.with(move |cell| {
+        let mut rng = take(cell);
+        let value = rng.char(range);
+        cell.set(Some(rng));
+        value
+    })
+}
+
+/// A random `f64` in 0..1
+#[partial]
+#[unconfined]
+pub fn f64() -> f64 {
+    RNG.with(move |cell| {
+        let mut rng = take(cell);
+        let value = rng.f64();
+        cell.set(Some(rng));
+        value
+    })
+}
+
+/// A random `f64` in 0..=1
+#[partial]
+#[unconfined]
+pub fn f64_inclusive() -> f64 {
+    RNG.with(move |cell| {
+        let mut rng = take(cell);
+        let value = rng.f64_inclusive();
+        cell.set(Some(rng));
+        value
+    })
+}
+
+impl Rng {
+    /// A generator forked from this thread's one, or seeded with 0x4d595df4d0f33173 if that is gone, as in the crate
+    #[partial]
+    #[unconfined]
+    pub fn new() -> Rng {
+        let forked = RNG.try_with(|cell| {
+            let mut rng = take(cell);
+            let new = rng.fork();
+            cell.set(Some(rng));
+            new
+        });
+        match forked {
+            Ok(rng) => rng,
+            Err(_) => Rng::with_seed(0x4d595df4d0f33173),
+        }
+    }
+}

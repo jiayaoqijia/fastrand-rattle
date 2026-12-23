@@ -1,0 +1,90 @@
+-- Copyright 2026 The fastrand-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the loop of Lemire's method keeps: every draw before the one in hand was refused.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.fastrand.specs use advanced, Below, Width, after, cost, draw, high_part, low_part, mix, threshold, word, w32, w64, w128
+from native.Nat use mod-lt
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Draw k is in hand, as `r`, with the state after it, and the draws before it were refused.
+abbrev pub Drawn : Width → (n s r state : ℕ) → Type 0
+Drawn w n s r state =
+    (k : ℕ)
+    × ((j : ℕ) → j < k → low_part w n (draw w j s) < threshold w n)
+    × (r ≡ draw w k s)
+    × (state ≡ after (cost w * suc k) s)
+
+pub after-after : (a b s : ℕ) → after a (after b s) ≡ after (b + a) s
+after-after a b s = omega
+
+pub after-one : (m s : ℕ) → after 1 (after m s) ≡ after (suc m) s
+after-one m s = omega
+
+pub word-after : (j m s : ℕ) → word j (after m s) ≡ word (m + j) s
+word-after j m s = let e : after (suc j) (after m s) ≡ after (suc (m + j)) s = omega in ap mix e
+
+pub threshold-below : (w : Width) (n : ℕ) → 0 < n → threshold w n < n
+threshold-below w n pos = mod-lt _ pos
+
+pub cost-one : (w : Width) → cost w * suc 0 ≡ cost w
+cost-one w32 = refl
+cost-one w64 = refl
+cost-one w128 = refl
+
+pub cost-step : (w : Width) (k : ℕ) → cost w * suc k + cost w ≡ cost w * suc (suc k)
+cost-step w32 k = omega
+cost-step w64 k = omega
+cost-step w128 k = omega
+
+-- The draw of a later state is a later draw.
+pub draw-after : (w : Width) (j m s : ℕ) → draw w j (after (cost w * m) s) ≡ draw w (m + j) s
+draw-after w32 j m s =
+    let e : 1 * m + j ≡ m + j = omega in
+    ap (λ x. x % 2 ^ 32) (word-after j (1 * m) s ∙ ap (λ i. word i s) e)
+draw-after w64 j m s =
+    let e : 1 * m + j ≡ m + j = omega in
+    word-after j (1 * m) s ∙ ap (λ i. word i s) e
+draw-after w128 j m s =
+    let e1 : 2 * m + 2 * j ≡ 2 * (m + j) = omega in
+    let e2 : 2 * m + suc (2 * j) ≡ suc (2 * (m + j)) = omega in
+    let a : word (2 * j) (after (2 * m) s) ≡ word (2 * (m + j)) s = word-after (2 * j) (2 * m) s ∙ ap (λ i. word i s) e1 in
+    let c : word (suc (2 * j)) (after (2 * m) s) ≡ word (suc (2 * (m + j))) s =
+      word-after (suc (2 * j)) (2 * m) s ∙ ap (λ i. word i s) e2 in
+    λ i. a i * 2 ^ 64 + c i
+
+-- The first draw from s
+pub drawn-first : (w : Width) (n s r state : ℕ) → r ≡ draw w 0 s → state ≡ after (cost w) s → Drawn w n s r state
+drawn-first w n s r state is moved =
+    (0, λ j lt. absurd (omega lt), is, moved ∙ ap (λ m. after m s) (sym (cost-one w)))
+
+-- A refused draw, and the next one
+pub drawn-next : (w : Width) (n s r state r' state' : ℕ) → Drawn w n s r state → low_part w n r < threshold w n
+    → r' ≡ draw w 0 state → state' ≡ after (cost w) state → Drawn w n s r' state'
+drawn-next w n s r state r' state' d refused is moved =
+    let k = d.0 in
+    let index : suc k + 0 ≡ suc k = omega in
+    ( suc k
+    , (λ j lt.
+        let cases : (j < k) ⊎ (j ≡ k) = omega in
+        elim cases [ inl less ↦ d.1 j less | inr same ↦ rw (same, ← d.2) refused ])
+    , is ∙ ap (draw w 0) d.3 ∙ draw-after w 0 (suc k) s ∙ ap (λ i. draw w i s) index
+    , moved ∙ ap (after (cost w)) d.3 ∙ after-after (cost w) (cost w * suc k) s ∙ ap (λ m. after m s) (cost-step w k)
+    )
+
+-- The draw in hand is accepted.
+pub drawn-accepted : (w : Width) (n s r state : ℕ) → Drawn w n s r state → threshold w n ≤ low_part w n r
+    → Below w n s (high_part w n r) state
+drawn-accepted w n s r state d accepted =
+    (d.0, d.1, rw (← d.2) accepted, ap (high_part w n) d.2, d.3)
+
+-- The state after k words, and the next word
+pub advanced-one : (m s : ℕ) → after 1 (advanced m s) ≡ advanced (suc m) s
+advanced-one zero s = refl
+advanced-one (suc m) s = after-one (suc m) s
+
+pub word-advanced : (j m s : ℕ) → word j (advanced m s) ≡ word (m + j) s
+word-advanced j zero s = let e : 0 + j ≡ j = omega in ap (λ i. word i s) (sym e)
+word-advanced j (suc m) s = word-after j (suc m) s

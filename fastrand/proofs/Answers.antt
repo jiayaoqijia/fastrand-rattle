@@ -1,0 +1,271 @@
+-- Copyright 2026 The fastrand-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Answers to the goals that the tactic leaves.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Answers ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.fastrand.crate.needs use scalar_of-returns-goal, impl-Rng-char-returns-goal, impl-Rng-char-panic!abort-allowed-goal, impl-Rng-choose_multiple-loop-i-init-goal, impl-Rng-choose_multiple-loop-i-preserved-goal, impl-Rng-choose_multiple-returns-goal, impl-Rng-fill-loop-i-init-goal, impl-Rng-fill-loop-i-preserved-goal, impl-Rng-choose_places-loop-j-init-goal, impl-Rng-choice-returns-clause-some-goal, impl-Rng-pick64-returns-goal, impl-Rng-u8-cast-result-3-goal, impl-Rng-u16-cast-result-3-goal, impl-Rng-i8-cast-result-goal, impl-Rng-i16-cast-result-goal
+from Rattle.fastrand.specs use CharPicked, char_high, char_low, gap, scalar, after, advanced, byte_at, upto, word, w32, w64
+from Rattle.fastrand.crate.proofs.Draws use advanced-one, word-advanced
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_other, at_set_same, take_next
+from std.List use map, map-append, [], ◌++◌, ◌∷◌
+from native.List use take, take-length
+from native.List use get_elem?, length, set
+from Prim.Native.Nat use ◌/◌, ◌%◌, ◌*◌
+from std.Path use ap, sym, ◌∙◌
+from Rattle.fastrand.specs.Lemmas use checked-none, checked-some, scalar-is, ends_of-ordered, reserved-places, length-upto, below-lt, ends-ordered, picked-full, picked-le, picked-part
+from RattleGenerated.Prelude use true, leb, cond, Option, Some, inl, inr, refl, ◌≡◌, ◌≢◌, ◌⊎◌
+from Rattle.core.specs.Sequences.Slice.Bound use read
+from native.Bits use bit_xor-lt-two-pow
+
+pub impl-Rng-pick64-returns {𝓁} : impl-Rng-pick64-returns-goal {𝓁}
+impl-Rng-pick64-returns known =
+    let lo = known.args.low in
+    let hi = known.args.high in
+    elim known.after-if-low-eq0.branch [
+      | inl way ↦
+        picked-full w64 18446744073709551615 lo hi known.args.self.old known.after-if-low-eq0.value known.args.self.new
+          way.if-low-eq0.is (omega way.if-high-eq18446744073709551615.is)
+          (omega (way.value-is, way.gen_u64.ensures.value, way.gen_u64.range))
+          way.gen_u64.ensures.next
+      | inr way ↦
+        let apart : lo ≡ 0 → hi ≢ 2 ^ 64 - 1 = elim way.not-then-low-eq0.branch [
+          | inl other ↦ λ l. absurd (other.if-low-eq0.is l)
+          | inr other ↦ λ _ h. other.if-high-eq18446744073709551615.is (omega h)
+        ] in
+        let n_eq : way.wrapping_add-len.result ≡ suc (hi - lo) =
+          grind (known.requires, way.wrapping_sub.ensures.value, way.wrapping_add-len.ensures.value, apart) in
+        let below = rw n_eq at way.gen_mod_u64.ensures.value in
+        let small = below-lt w64 _ _ _ _ below omega in
+        picked-part w64 18446744073709551615 lo hi _ _ _ way.gen_mod_u64.result apart below
+          (grind (way.value-is, way.wrapping_add.ensures.value, small, known.requires))
+    ]
+
+pub impl-Rng-u8-cast-result-3 {𝓁} : impl-Rng-u8-cast-result-3-goal {𝓁}
+impl-Rng-u8-cast-result-3 generics known =
+    let e = known.ends_u8-low in
+    let ordered = ends-ordered 255 (read known.start_bound.result) (read known.end_bound.result) e.result e.ensures.value in
+    let le = picked-le w32 255 _ _ _ _ _ ordered (omega e.range-field-1) known.pick32.ensures.value in
+    omega le
+
+pub impl-Rng-u16-cast-result-3 {𝓁} : impl-Rng-u16-cast-result-3-goal {𝓁}
+impl-Rng-u16-cast-result-3 generics known =
+    let e = known.ends_u16-low in
+    let ordered = ends-ordered 65535 (read known.start_bound.result) (read known.end_bound.result) e.result e.ensures.value in
+    let le = picked-le w32 65535 _ _ _ _ _ ordered (omega e.range-field-1) known.pick32.ensures.value in
+    omega le
+
+pub impl-Rng-choice-returns-clause-some {𝓁} : impl-Rng-choice-returns-clause-some-goal {𝓁}
+impl-Rng-choice-returns-clause-some generics known pos =
+    ( known.gen_mod_u64.result
+    , rw known.len-len.ensures.value at known.gen_mod_u64.ensures.value
+    , record { now = known.element-items.value }
+    , refl
+    , rw known.index.is at known.element-items.is
+    )
+
+pub impl-Rng-i8-cast-result {𝓁} : impl-Rng-i8-cast-result-goal {𝓁}
+impl-Rng-i8-cast-result generics known =
+    let e = known.ends_off_u8-low in
+    let ordered = ends-ordered 255 known.offset_i8.result known.offset_i8-2.result e.result e.ensures.value in
+    let le = picked-le w32 255 _ _ _ _ _ ordered (omega e.range-field-1) known.pick32-x.ensures.value in
+    elim known.if-full.branch [
+      | inl way ↦ omega (way.v-is, le)
+      | inr way ↦
+        let small = bit_xor-lt-two-pow 8 known.pick32-x.result (2 ^ (8 - 1)) (omega le) omega in
+        omega (way.v-is, way.v.is, small)
+    ]
+
+pub impl-Rng-i16-cast-result {𝓁} : impl-Rng-i16-cast-result-goal {𝓁}
+impl-Rng-i16-cast-result generics known =
+    let e = known.ends_off_u16-low in
+    let ordered = ends-ordered 65535 known.offset_i16.result known.offset_i16-2.result e.result e.ensures.value in
+    let le = picked-le w32 65535 _ _ _ _ _ ordered (omega e.range-field-1) known.pick32-x.ensures.value in
+    elim known.if-full.branch [
+      | inl way ↦ omega (way.v-is, le)
+      | inr way ↦
+        let small = bit_xor-lt-two-pow 16 known.pick32-x.result (2 ^ (16 - 1)) (omega le) omega in
+        omega (way.v-is, way.v.is, small)
+    ]
+
+pub impl-Rng-fill-loop-i-init {𝓁} : impl-Rng-fill-loop-i-init-goal {𝓁}
+impl-Rng-fill-loop-i-init known =
+    (omega, known.len-len.ensures.value, refl, (λ h. absurd (h refl)), (λ j lt. absurd (omega lt)))
+
+pub impl-Rng-fill-loop-i-preserved {𝓁} : impl-Rng-fill-loop-i-preserved-goal {𝓁}
+impl-Rng-fill-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let i = known.loop-i.i in
+    let s = known.args.self.old in
+    let w = known.if-i-eq0.word in
+    let slice = known.loop-i.slice in
+    let v = w / 2 ^ (8 * (i % 8)) % 256 in
+    let small : i < length slice = omega (known.loop-i-test.is, known.loop-i.slice-keeps_length, inv.1) in
+    let bytes : (W : w ≡ word (i / 8) s) → (j : ℕ) → j < known.i.result → get_elem? (set slice i v) j ≡ Some (byte_at s j) =
+      λ W j lt.
+        let cases : (j ≡ i) ⊎ ¬ (j ≡ i) = omega in
+        elim cases [
+          | inl same ↦
+            let here : get_elem? (set slice i v) i ≡ Some v = at_set_same slice i v small in
+            let value : v ≡ byte_at s i = ap (λ x. x / 2 ^ (8 * (i % 8)) % 256) W in
+            rw same (here ∙ ap Some value)
+          | inr other ↦ at_set_other slice i j v other ∙ inv.4 j (omega (lt, known.i.is, other))
+        ] in
+    elim known.if-i-eq0.branch [
+      | inl way ↦
+        let at_word : (i + 7) / 8 ≡ i / 8 = omega way.if-i-eq0.is in
+        let next_word : (known.i.result + 7) / 8 ≡ suc (i / 8) = omega (way.if-i-eq0.is, known.i.is) in
+        let old : known.loop-i.self ≡ advanced (i / 8) s = inv.2 ∙ ap (λ m. advanced m s) at_word in
+        let plus : i / 8 + 0 ≡ i / 8 = omega in
+        let W : w ≡ word (i / 8) s =
+          way.word-is ∙ way.gen_u64-word.ensures.value ∙ ap (word 0) old ∙ word-advanced 0 (i / 8) s
+          ∙ ap (λ m. word m s) plus in
+        ( omega (known.i.is, known.loop-i-test.is)
+        , inv.1
+        , way.self-is ∙ way.gen_u64-word.ensures.next ∙ ap (after 1) old ∙ advanced-one (i / 8) s
+            ∙ ap (λ m. advanced m s) (sym next_word)
+        , (λ h. W ∙ ap (λ m. word m s) (omega (h, known.i.is, way.if-i-eq0.is)))
+        , bytes W
+        )
+      | inr way ↦
+        let W : w ≡ word (i / 8) s = way.word-is ∙ inv.3 way.if-i-eq0.is in
+        let same_count : (known.i.result + 7) / 8 ≡ (i + 7) / 8 = omega (way.if-i-eq0.is, known.i.is) in
+        ( omega (known.i.is, known.loop-i-test.is)
+        , inv.1
+        , way.self-is ∙ inv.2 ∙ ap (λ m. advanced m s) (sym same_count)
+        , (λ h. W ∙ ap (λ m. word m s) (omega (h, known.i.is, way.if-i-eq0.is)))
+        , bytes W
+        )
+    ]
+
+pub impl-Rng-choose_places-loop-j-init {𝓁} : impl-Rng-choose_places-loop-j-init-goal {𝓁}
+impl-Rng-choose_places-loop-j-init known =
+    let inv = known.loop-i.invariant in
+    let amount = known.args.amount in
+    let same : known.loop-i.i ≡ amount = known.if-i-amount-2.is in
+    let none : amount - amount ≡ 0 = omega in
+    ( omega
+    , omega (same, inv.1)
+    , rw (inv.0, same) (length-upto amount)
+    , rw none (inv.0 ∙ ap upto same, inv.3)
+    )
+
+pub impl-Rng-choose_multiple-loop-i-init {𝓁} : impl-Rng-choose_multiple-loop-i-init-goal {𝓁}
+impl-Rng-choose_multiple-loop-i-init generics known =
+    let r = reserved-places known.args.amount known.len.result known.args.self.old known.choose_places-places.result known.args.self.new known.choose_places-places.ensures.value in
+    ( omega
+    , known.len-count.ensures.value
+    , rw known.new-chosen.ensures.value refl
+    , rw known.len.ensures.value at r.1
+    )
+
+pub impl-Rng-choose_multiple-loop-i-preserved {𝓁} : impl-Rng-choose_multiple-loop-i-preserved-goal {𝓁}
+impl-Rng-choose_multiple-loop-i-preserved generics known =
+    let inv = known.loop-i.invariant in
+    let places = known.choose_places-places.result in
+    let i = known.loop-i.i in
+    let p = known.element-value.value in
+    let x = known.element-source.value in
+    let f : ℕ → Option generics.T.Value = λ q. get_elem? known.args.source.now q in
+    let at_p : get_elem? places i ≡ Some p =
+      ap (λ l. get_elem? l i) (sym known.deref-p.ensures.value) ∙ known.element-value.is in
+    let pushed : map Some known.borrow-push.new ≡ map f (take known.i.result places) =
+      ap (map Some) known.push.ensures.value
+      ∙ map-append Some known.loop-i.chosen [ x ]
+      ∙ ap (λ l. l ++ [ Some x ]) inv.2
+      ∙ ap (λ y. map f (take i places) ++ [ y ]) (sym known.element-source.is)
+      ∙ sym (map-append f (take i places) [ p ])
+      ∙ ap (map f) (sym (take_next places i at_p))
+      ∙ ap (λ n. map f (take n places)) (sym known.i.is) in
+    (omega (known.i.is, known.loop-i-test.is), inv.1, pushed, inv.3)
+
+pub impl-Rng-choose_multiple-returns {𝓁} : impl-Rng-choose_multiple-returns-goal {𝓁}
+impl-Rng-choose_multiple-returns generics known =
+    let inv = known.loop-i.invariant in
+    let places = known.choose_places-places.result in
+    let all : known.loop-i.i ≡ length places = omega (inv.0, inv.1, known.loop-i-test.is) in
+    ( places
+    , rw known.len.ensures.value at known.choose_places-places.ensures.value
+    , inv.2 ∙ ap (λ n. map (λ q. get_elem? known.args.source.now q) (take n places)) all
+        ∙ ap (map (λ q. get_elem? known.args.source.now q)) (take-length places)
+    )
+
+pub scalar_of-returns {𝓁} : scalar_of-returns-goal {𝓁}
+scalar_of-returns known =
+    let code = known.args.code in
+    let iff = known.from_u32.ensures.value in
+    elim known.match-from_u32.branch [
+      | inl way ↦
+        let got = (iff way.in-Some.field-0).0 way.in-Some.is in
+        way.value-is ∙ ap Some got.0 ∙ sym (checked-some code got.1)
+      | inr way ↦ way.value-is ∙ sym (checked-none code known.from_u32.result iff way.in-None.is)
+    ]
+
+
+pub impl-Rng-char-panic!abort-allowed {𝓁} : impl-Rng-char-panic!abort-allowed-goal {𝓁}
+impl-Rng-char-panic!abort-allowed generics known _ =
+    let lo = known.char_ends-low.result.0 in
+    let hi = known.char_ends-low.result.1 in
+    let G : known.after-if-low-lt55296.gap ≡ gap lo hi =
+      elim known.after-if-low-lt55296.branch [
+        | inl way ↦ grind (way.if-low-lt55296.is, way.if-high-ge55296.is, way.gap-is)
+        | inr way ↦
+          elim way.not-then-low-lt55296.branch [
+            | inl w ↦ grind (w.if-low-lt55296.is, way.gap-is)
+            | inr w ↦ grind (w.if-low-lt55296.is, w.if-high-ge55296.is, way.gap-is)
+          ]
+      ] in
+    let ordered : lo ≤ hi =
+      ends_of-ordered (char_low (read known.start_bound.result)) (char_high (read known.end_bound.result))
+        known.char_ends-low.result known.char_ends-low.ensures.value in
+    let n_eq : known.range.result + 1 ≡ suc (hi - lo - gap lo hi) = omega (known.range.is, G, ordered) in
+    let below = rw n_eq at known.gen_mod_u32.ensures.value in
+    let u = known.gen_mod_u32.result in
+    let small : u < suc (hi - lo - gap lo hi) = below-lt w32 _ _ _ _ below omega in
+    let v = known.if-val-ge55296.val in
+    let V : v ≡ cond (leb 0xd800 (u + lo)) (u + lo + gap lo hi) (u + lo) =
+      elim known.if-val-ge55296.branch [
+        | inl way ↦ grind (way.val-is, way.val-2.is, known.val.is, way.if-val-ge55296.is, G)
+        | inr way ↦ grind (way.val-is, known.val.is, way.if-val-ge55296.is)
+      ] in
+    let sl = known.char_ends-low.ensures.scalars in
+    let ok : scalar v ≡ true = grind (V, sl.0, sl.1, small, ordered) in
+    absurd (cc (known.in-None.is, (known.from_u32.ensures.value v).1 (refl, scalar-is v ok)))
+
+pub impl-Rng-char-returns {𝓁} : impl-Rng-char-returns-goal {𝓁}
+impl-Rng-char-returns generics known =
+    let lo = known.char_ends-low.result.0 in
+    let hi = known.char_ends-low.result.1 in
+    let G : known.after-if-low-lt55296.gap ≡ gap lo hi =
+      elim known.after-if-low-lt55296.branch [
+        | inl way ↦ grind (way.if-low-lt55296.is, way.if-high-ge55296.is, way.gap-is)
+        | inr way ↦
+          elim way.not-then-low-lt55296.branch [
+            | inl w ↦ grind (w.if-low-lt55296.is, way.gap-is)
+            | inr w ↦ grind (w.if-low-lt55296.is, w.if-high-ge55296.is, way.gap-is)
+          ]
+      ] in
+    let ordered : lo ≤ hi =
+      ends_of-ordered (char_low (read known.start_bound.result)) (char_high (read known.end_bound.result))
+        known.char_ends-low.result known.char_ends-low.ensures.value in
+    let n_eq : known.range.result + 1 ≡ suc (hi - lo - gap lo hi) = omega (known.range.is, G, ordered) in
+    let below = rw n_eq at known.gen_mod_u32.ensures.value in
+    let u = known.gen_mod_u32.result in
+    let small : u < suc (hi - lo - gap lo hi) = below-lt w32 _ _ _ _ below omega in
+    let v = known.if-val-ge55296.val in
+    let V : v ≡ cond (leb 0xd800 (u + lo)) (u + lo + gap lo hi) (u + lo) =
+      elim known.if-val-ge55296.branch [
+        | inl way ↦ grind (way.val-is, way.val-2.is, known.val.is, way.if-val-ge55296.is, G)
+        | inr way ↦ grind (way.val-is, known.val.is, way.if-val-ge55296.is)
+      ] in
+    let got = (known.from_u32.ensures.value known.in-Some.field-0).0 known.in-Some.is in
+    let picked : CharPicked lo hi known.args.self.old known.in-Some.field-0 known.args.self.new = (u, below, got.0 ∙ V) in
+    ( read known.start_bound.result
+    , read known.end_bound.result
+    , known.start_bound.ensures.value
+    , known.end_bound.ensures.value
+    , rw known.char_ends-low.ensures.value picked
+    )

@@ -1,0 +1,53 @@
+// Copyright 2026 The fastrand-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Rolls dice and deals cards from a fixed seed, and proves what a roll and a deal can be.
+
+#![targets("x86_64-linux")]
+
+use fastrand::Rng;
+
+ghost { from std.List use Perm };
+
+/// A roll of a die: always one of 1 to 6
+pub fn roll(rng: &mut Rng) -> u64
+    total_if { ⊥ }
+    panics_only_if { ⊥ }
+    ensures { (1 ≤ result) × (result ≤ 6) }
+{
+    rng.u64(1..=6)
+}
+
+/// The deck in a new order: the same cards, each as often as before
+pub fn deal(rng: &mut Rng, deck: &mut [u8])
+    total_if { ⊥ }
+    panics_only_if { ⊥ }
+    ensures { Perm deck.new deck.old }
+{
+    rng.shuffle(deck);
+}
+
+#[unconfined]
+fn main() {
+    let mut rng = Rng::with_seed(42);
+    let die = rng.u64(1..=6);
+    let coin = rng.bool();
+    let small = rng.i32(-10..10);
+    let x = rng.f64();
+    let mut deck = [1u8, 2, 3, 4, 5, 6, 7, 8];
+    rng.shuffle(&mut deck);
+    let hand = rng.choose_multiple(&deck, 3);
+    let pick = rng.choice(&deck);
+    println!("die {} coin {} small {} x {}", die, coin, small, x);
+    println!("deck {:?} hand {:?} pick {:?}", deck, hand, pick);
+
+    // The proved functions above
+    let rolls = [roll(&mut rng), roll(&mut rng), roll(&mut rng), roll(&mut rng), roll(&mut rng)];
+    let mut cards: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
+    deal(&mut rng, &mut cards);
+    println!("rolls {:?} cards {:?}", rolls, cards);
+
+    fastrand::seed(7);
+    let n = fastrand::usize(..100);
+    println!("global {}", n);
+}

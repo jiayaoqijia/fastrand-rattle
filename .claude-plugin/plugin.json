@@ -1,0 +1,12 @@
+{
+  "name": "fastrand-rattle",
+  "version": "0.1.0",
+  "description": "Use fastrand-rattle, the proved port of the fastrand random number generator for Rattle: wyrand with a seed, ranges without bias, shuffles that are permutations, and the crate's numbers for the same seed. Not for secrets.",
+  "author": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "license": "GPL-3.0-only",
+  "homepage": "https://github.com/jiayaoqijia/fastrand-rattle",
+  "repository": "https://github.com/jiayaoqijia/fastrand-rattle"
+}

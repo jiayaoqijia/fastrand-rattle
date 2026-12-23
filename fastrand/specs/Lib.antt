@@ -1,0 +1,255 @@
+-- Copyright 2026 The fastrand-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What a generator gives. Its state is one number below 2 ^ 64, the seed. Each step adds `increment` to it and gives
+-- `mix` of the new state, as WyRand does: `word j s` is the j-th word, from 0, drawn from the seed `s`. A choice below
+-- `n` takes the first draw that Lemire's method accepts, and the ends of a range are read as the crate reads them.
+
+pub mod Lemmas
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use Bool, None, Option, Some, cond, eqb, false, leb, ltb, true, ◌&&◌, ◌≡◌
+from Rattle.core.specs.Sequences.Slice.Bound use Bound, Excluded, Included, Unbounded
+from Rattle.core.specs.Sequences.Slice use Swaps
+from std.List use List, map, [], ◌∷◌, ◌++◌
+from native.List use get_elem?, set
+from Rattle.core.specs.Numbers.Int use signed, unsigned
+from RattleGenerated.Prelude use ℤ, ◌||◌
+
+-- ---- WyRand
+
+abbrev pub increment : ℕ
+increment = 0x2d358dccaa6c78a5
+
+abbrev pub key : ℕ
+key = 0x8bb84b93962eacc9
+
+-- The state after `k` steps from the seed `s`
+abbrev pub after : ℕ → ℕ → ℕ
+after k s = (s + k * increment) % 2 ^ 64
+
+-- The word of a state: the two halves of the 128-bit product of the state and the state with `key` xored, xored.
+abbrev pub mix : ℕ → ℕ
+mix x = bit_xor (x * bit_xor x key % 2 ^ 64) (x * bit_xor x key / 2 ^ 64)
+
+-- The j-th word from the seed s
+abbrev pub word : ℕ → ℕ → ℕ
+word j s = mix (after (suc j) s)
+
+-- ---- Draws of 32, 64 and 128 bits
+
+pub data Width : Type 0 where
+  w32 : Width
+  w64 : Width
+  w128 : Width
+
+abbrev pub bits : Width → ℕ
+bits w32 = 32
+bits w64 = 64
+bits w128 = 128
+
+-- The words that a draw takes
+abbrev pub cost : Width → ℕ
+cost w32 = 1
+cost w64 = 1
+cost w128 = 2
+
+-- The j-th draw: the low half of a word, a word, or two words with the first one high.
+abbrev pub draw : Width → ℕ → ℕ → ℕ
+draw w32 j s = word j s % 2 ^ 32
+draw w64 j s = word j s
+draw w128 j s = word (2 * j) s * 2 ^ 64 + word (suc (2 * j)) s
+
+-- ---- A number below n, by Lemire's method
+
+-- A draw r stands for the number `r * n / 2 ^ bits`. It is refused when `r * n % 2 ^ bits` is below the threshold
+-- `2 ^ bits % n`, so that each number below n stands for the same count of draws.
+abbrev pub threshold : Width → ℕ → ℕ
+threshold w n = (2 ^ bits w - n) % n
+
+abbrev pub low_part : Width → ℕ → ℕ → ℕ
+low_part w n r = r * n % 2 ^ bits w
+
+abbrev pub high_part : Width → ℕ → ℕ → ℕ
+high_part w n r = r * n / 2 ^ bits w
+
+-- `value` below n is what the draws from `s` give, and `state` the state after: draw k is the first accepted.
+abbrev pub Below : Width → (n s value state : ℕ) → Type 0
+Below w n s value state =
+    (k : ℕ)
+    × ((j : ℕ) → j < k → low_part w n (draw w j s) < threshold w n)
+    × (threshold w n ≤ low_part w n (draw w k s))
+    × (value ≡ high_part w n (draw w k s))
+    × (state ≡ after (cost w * suc k) s)
+
+-- ---- Ranges of the numbers 0..=top of a type
+
+abbrev pub low_end : (top : ℕ) → Bound ℕ → Option ℕ
+low_end _ Unbounded = Some 0
+low_end _ (Included x) = Some x
+low_end top (Excluded x) = cond (ltb x top) (Some (suc x)) None
+
+abbrev pub high_end : (top : ℕ) → Bound ℕ → Option ℕ
+high_end top Unbounded = Some top
+high_end _ (Included x) = Some x
+high_end _ (Excluded zero) = None
+high_end _ (Excluded (suc x)) = Some x
+
+abbrev pub ends_of : Option ℕ → Option ℕ → Option (ℕ × ℕ)
+ends_of (Some lo) (Some hi) = cond (leb lo hi) (Some (lo, hi)) None
+ends_of _ _ = None
+
+-- The least and greatest number of a range, or none if it is empty: then the crate panics.
+abbrev pub ends : (top : ℕ) → Bound ℕ → Bound ℕ → Option (ℕ × ℕ)
+ends top b e = ends_of (low_end top b) (high_end top e)
+
+-- A number of lo..=hi, from draws of width w. The whole range 0..=top takes one draw as it is.
+abbrev pub pick : Bool → Width → (top lo hi s value state : ℕ) → Type 0
+pick true w top _ _ s value state = (value ≡ draw w 0 s % suc top) × (state ≡ after (cost w) s)
+pick false w _ lo hi s value state = (u : ℕ) × Below w (suc (hi - lo)) s u state × (value ≡ lo + u)
+
+abbrev pub Picked : Width → (top lo hi s value state : ℕ) → Type 0
+Picked w top lo hi = pick (eqb lo 0 && eqb hi top) w top lo hi
+
+-- What a range gives: nothing if it is empty, since then the crate panics.
+abbrev pub Ranged : Option (ℕ × ℕ) → Width → (top s value state : ℕ) → Type 0
+Ranged None _ _ _ _ _ = ⊥
+Ranged (Some p) w top s value state = Picked w top p.0 p.1 s value state
+
+-- ---- Signed ranges
+
+-- A signed number of `bits` bits as a place in order: its bits with the sign bit flipped. MIN is 0, MAX is
+-- 2 ^ bits - 1, and the order of the numbers is the order of the places.
+abbrev pub offset : (bits : ℕ) → ℤ → ℕ
+offset bits x = bit_xor (unsigned bits x) (2 ^ (bits - 1))
+
+abbrev pub offset_bound : ℕ → Bound ℤ → Bound ℕ
+offset_bound bits Unbounded = Unbounded
+offset_bound bits (Included x) = Included (offset bits x)
+offset_bound bits (Excluded x) = Excluded (offset bits x)
+
+-- The bits of the signed pick, for the places lo..=hi: a full range gives the draw as it is, as the crate casts it;
+-- otherwise the place lo + u, turned back into bits.
+abbrev pub SPicked : Width → (bits top lo hi s value state : ℕ) → Type 0
+SPicked w bits top lo hi s value state =
+    (x : ℕ) × Picked w top lo hi s x state
+    × (value ≡ cond (eqb lo 0 && eqb hi top) x (bit_xor x (2 ^ (bits - 1))))
+
+abbrev pub SRanged : Option (ℕ × ℕ) → Width → (bits top s value state : ℕ) → Type 0
+SRanged None _ _ _ _ _ _ = ⊥
+SRanged (Some p) w bits top s value state = SPicked w bits top p.0 p.1 s value state
+
+abbrev pub signed_of : ℕ → ℕ → ℤ
+signed_of bits v = signed bits v
+
+-- ---- Characters
+
+-- Whether a number is a character: not a surrogate, and below 0x110000
+abbrev pub scalar : ℕ → Bool
+scalar n = ltb n 0xd800 || (leb 0xe000 n && ltb n 0x110000)
+
+abbrev pub checked : ℕ → Option ℕ
+checked n = cond (scalar n) (Some n) None
+
+-- The ends of a range of characters, as the crate finds them: past a bound it skips the surrogates. A bound that is no
+-- character, which a `char` never is, gives none.
+abbrev pub char_low : Bound ℕ → Option ℕ
+char_low Unbounded = Some 0
+char_low (Included x) = checked x
+char_low (Excluded x) = cond (scalar x) (checked (cond (eqb x 0xd7ff) 0xe000 (suc x))) None
+
+abbrev pub char_high : Bound ℕ → Option ℕ
+char_high Unbounded = Some 0x10ffff
+char_high (Included x) = checked x
+char_high (Excluded zero) = None
+char_high (Excluded (suc x)) = cond (scalar (suc x)) (checked (cond (eqb x 0xdfff) 0xd7ff x)) None
+
+abbrev pub char_ends : Bound ℕ → Bound ℕ → Option (ℕ × ℕ)
+char_ends b e = ends_of (char_low b) (char_high e)
+
+-- The surrogates, if they lie inside lo..=hi
+abbrev pub gap : (lo hi : ℕ) → ℕ
+gap lo hi = cond (ltb lo 0xd800 && leb 0xd800 hi) 0x800 0
+
+-- A character of lo..=hi past the surrogates: a choice u below the count, with draws of 32 bits, then lo + u, moved
+-- past the gap if it reaches it
+abbrev pub CharPicked : (lo hi s value state : ℕ) → Type 0
+CharPicked lo hi s value state =
+    (u : ℕ) × Below w32 (suc (hi - lo - gap lo hi)) s u state
+    × (value ≡ cond (leb 0xd800 (u + lo)) (u + lo + gap lo hi) (u + lo))
+
+abbrev pub CharRanged : Option (ℕ × ℕ) → (s value state : ℕ) → Type 0
+CharRanged None _ _ _ = ⊥
+CharRanged (Some p) s value state = CharPicked p.0 p.1 s value state
+
+-- ---- Letters and digits, as character codes
+
+-- Of `A`..`Z`, then `a`..`z`, the k-th
+abbrev pub alphabetic_at : ℕ → ℕ
+alphabetic_at k = cond (ltb k 26) (65 + k) (97 + k - 26)
+
+-- Of `A`..`Z`, `a`..`z`, then `0`..`9`, the k-th
+abbrev pub alphanumeric_at : ℕ → ℕ
+alphanumeric_at k = cond (ltb k 26) (65 + k) (cond (ltb k 52) (97 + k - 26) (48 + k - 52))
+
+-- The digit of a number below 36: `0`..`9`, then `a`..`z`
+abbrev pub digit_at : ℕ → ℕ
+digit_at k = cond (ltb k 10) (48 + k) (97 + k - 10)
+
+-- A character from a table of n, by a choice below n with draws of 64 bits
+abbrev pub Lettered : (n : ℕ) (at : ℕ → ℕ) (s value state : ℕ) → Type 0
+Lettered n at s value state = (k : ℕ) × Below w64 n s k state × (value ≡ at k)
+
+-- The same, with draws of 32 bits
+abbrev pub Lettered32 : (n : ℕ) (at : ℕ → ℕ) (s value state : ℕ) → Type 0
+Lettered32 n at s value state = (k : ℕ) × Below w32 n s k state × (value ≡ at k)
+
+-- ---- Shuffling
+
+-- Steps 1, 2, .., n - 1 of the shuffle: step i swaps place i with a place below i + 1, chosen with draws of 64 bits.
+abbrev pub Shuffled : {A : Type 0} → (n : ℕ) → List A → ℕ → List A → ℕ → Type 0
+Shuffled zero l s l' s' = (l' ≡ l) × (s' ≡ s)
+Shuffled (suc zero) l s l' s' = (l' ≡ l) × (s' ≡ s)
+Shuffled (suc (suc j)) l s l' s' =
+    (m : _) × (t : ℕ) × (k : ℕ) × Shuffled (suc j) l s m t × Below w64 (suc (suc j)) t k s'
+    × Swaps (record { old = m; new = l' }) (suc j) k
+
+-- ---- Filling bytes
+
+-- The state after k words: the seed itself for none
+abbrev pub advanced : ℕ → ℕ → ℕ
+advanced zero s = s
+advanced (suc k) s = after (suc k) s
+
+-- Byte i of a fill: byte i % 8 of word i / 8, as `to_ne_bytes` gives it on a little-endian target
+abbrev pub byte_at : (s i : ℕ) → ℕ
+byte_at s i = word (i / 8) s / 2 ^ (8 * (i % 8)) % 256
+
+-- ---- Choosing several
+
+abbrev pub upto : ℕ → List ℕ
+upto zero = []
+upto (suc n) = upto n ++ [ n ]
+
+-- The reservoir after the items amount, .., amount + m - 1: item j replaces place k, drawn below j + 1, if k < amount.
+abbrev pub Steps : (amount m s : ℕ) → List ℕ → ℕ → Type 0
+Steps amount zero s places state = (places ≡ upto amount) × (state ≡ s)
+Steps amount (suc m) s places state =
+    (p : List ℕ) × (t : ℕ) × (k : ℕ) × Steps amount m s p t × Below w64 (suc (m + amount)) t k state
+    × (places ≡ cond (ltb k amount) (set p k (m + amount)) p)
+
+abbrev pub reserve : Bool → (amount n s : ℕ) → List ℕ → ℕ → Type 0
+reserve true amount n s places state = (places ≡ upto n) × (state ≡ s)
+reserve false amount n s places state = Steps amount (n - amount) s places state
+
+-- The places that `choose_multiple` takes, of n items
+abbrev pub Reserved : (amount n s : ℕ) → List ℕ → ℕ → Type 0
+Reserved amount n s = reserve (ltb n amount) amount n s
+
+-- Every place is below n.
+abbrev pub AllBelow : ℕ → List ℕ → Type 0
+AllBelow n l = (i q : ℕ) → get_elem? l i ≡ Some q → q < n
+
+-- No place is taken twice.
+abbrev pub Distinct : List ℕ → Type 0
+Distinct l = (a b q : ℕ) → get_elem? l a ≡ Some q → get_elem? l b ≡ Some q → a ≡ b

@@ -1,0 +1,265 @@
+-- Copyright 2026 The fastrand-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Laws for callers, over the definitions of `Lib.antt`.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌, ◌%◌
+from RattleGenerated.Prelude use Bool, None, Option, Some, false, true, cond, eqb, leb, ◌&&◌, ◌≡◌, ◌≢◌, refl
+from Rattle.core.specs.Sequences.Slice.Bound use Bound
+from Rattle.core.specs.Sequences.Slice use Swaps
+from std.List use List, [], ◌++◌, ◌∷◌
+from native.List use get_elem?, length, set, length-append, length-set
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_back, at_bound, at_front, at_set_other, at_set_same
+from RattleGenerated.Prelude use ltb, cond, ◌↔◌
+from Prim.Native.Nat use suc, zero
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use subst
+from std.List use Perm
+use std.List.Perm
+from Rattle.core.specs.Lemmas.Unsafe.Elements use swap_permutes
+from Rattle.core.specs.Text.Utf8 use IsScalar
+from Rattle.fastrand.specs use Ranged, checked, scalar, AllBelow, Distinct, Reserved, Steps, reserve, upto, Shuffled, Below, Picked, ends, ends_of, high_end, low_end, Width, after, bits, cost, draw, high_part, key, mix, pick, word, w32, w64, w128
+from native.Bits use bit_xor-lt-two-pow
+from native.Nat use mod-lt, div-lt_iff_lt-mul, mul-le-mul, mul-lt-mul_of_pos_right, mul_comm
+from std.Path use ap, sym, ◌∙◌
+
+-- The whole range 0..=top: one draw, as it is.
+pub picked-full : (w : Width) (top lo hi s value state : ℕ) → lo ≡ 0 → hi ≡ top
+    → value ≡ draw w 0 s % suc top → state ≡ after (cost w) s → Picked w top lo hi s value state
+picked-full w top lo hi s value state l h v t =
+    let full : (eqb lo 0 && eqb hi top) ≡ true = grind only (l, h) in
+    rw full (v, t)
+
+-- Any other range: the least number, and a number below its size.
+pub picked-part : (w : Width) (top lo hi s value state u : ℕ) → (lo ≡ 0 → hi ≢ top)
+    → Below w (suc (hi - lo)) s u state → value ≡ lo + u → Picked w top lo hi s value state
+picked-part w top lo hi s value state u apart below v =
+    let part : (eqb lo 0 && eqb hi top) ≡ false = grind only (apart) in
+    rw part (u, below, v)
+
+-- ---- Bounds
+
+pub product-below : (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 → a * b < 2 ^ 128
+product-below a b ha hb =
+    let m : a * b ≤ (2 ^ 64 - 1) * (2 ^ 64 - 1) = mul-le-mul {n₁ = a} {m₁ = b} {n₂ = 2 ^ 64 - 1} {m₂ = 2 ^ 64 - 1} (omega ha) (omega hb) in omega m
+
+pub mix-below : (x : ℕ) → x < 2 ^ 64 → mix x < 2 ^ 64
+mix-below x hx =
+    let y : bit_xor x key < 2 ^ 64 = bit_xor-lt-two-pow 64 x key hx omega in
+    let p : x * bit_xor x key < 2 ^ 128 = product-below x (bit_xor x key) hx y in
+    bit_xor-lt-two-pow 64 _ _ (omega p) (omega p)
+
+pub word-below : (j s : ℕ) → word j s < 2 ^ 64
+word-below j s = mix-below _ omega
+
+pub draw-below : (w : Width) (j s : ℕ) → draw w j s < 2 ^ bits w
+draw-below w32 j s = omega
+draw-below w64 j s = word-below j s
+draw-below w128 j s = omega (word-below (2 * j) s, word-below (suc (2 * j)) s)
+
+-- The number that a draw stands for is below n.
+pub high-below : (w : Width) (n r : ℕ) → 0 < n → r < 2 ^ bits w → high_part w n r < n
+high-below w n r pos lt =
+    let m : r * n < 2 ^ bits w * n = mul-lt-mul_of_pos_right lt pos in
+    let k : 0 < 2 ^ bits w = omega (draw-below w 0 0) in
+    (div-lt_iff_lt-mul k).1 (rw (mul_comm n (2 ^ bits w)) m)
+
+-- What Lemire's method gives is below n.
+pub below-lt : (w : Width) (n s value state : ℕ) → Below w n s value state → 0 < n → value < n
+below-lt w n s value state b pos = rw b.3 (high-below w n _ pos (draw-below w b.0 s))
+
+-- A number picked from lo..=hi is at most `top`, if hi is.
+pub pick-le : (full : Bool) (w : Width) (top lo hi s value state : ℕ) → lo ≤ hi → hi ≤ top
+    → pick full w top lo hi s value state → value ≤ top
+pick-le true w top lo hi s value state _ _ p = let m : draw w 0 s % suc top < suc top = mod-lt _ omega in omega (p.0, m)
+pick-le false w top lo hi s value state ordered small p =
+    let m = below-lt w (suc (hi - lo)) s p.0 state p.1 omega in omega (p.2, m, ordered, small)
+
+pub picked-le : (w : Width) (top lo hi s value state : ℕ) → lo ≤ hi → hi ≤ top → Picked w top lo hi s value state
+    → value ≤ top
+picked-le w top lo hi s value state = pick-le (eqb lo 0 && eqb hi top) w top lo hi s value state
+
+-- The ends of a range that isn't empty are in order.
+pub ends_of-ordered : (x y : Option ℕ) (p : ℕ × ℕ) → ends_of x y ≡ Some p → p.0 ≤ p.1
+ends_of-ordered (Some lo) (Some hi) p e = grind_qf (e)
+ends_of-ordered (Some lo) None p e = absurd (cc e)
+ends_of-ordered None y p e = absurd (cc e)
+
+pub ends-ordered : (top : ℕ) (b e : Bound ℕ) (p : ℕ × ℕ) → ends top b e ≡ Some p → p.0 ≤ p.1
+ends-ordered top b e p = ends_of-ordered (low_end top b) (high_end top e) p
+
+-- ---- Shuffling
+
+-- One more step of the shuffle
+pub shuffled-step : {A : Type 0} (i : ℕ) (l m l' : List A) (s t k s' : ℕ) → 1 ≤ i → Shuffled i l s m t
+    → Below w64 (suc i) t k s' → Swaps (record { old = m; new = l' }) i k → Shuffled (suc i) l s l' s'
+shuffled-step zero l m l' s t k s' one _ _ _ = absurd (omega one)
+shuffled-step (suc j) l m l' s t k s' _ prev below swapped = (m, t, k, prev, below, swapped)
+
+-- No steps, for a list of one item or none
+pub shuffled-none : {A : Type 0} (n : ℕ) (l m : List A) (s t : ℕ) → n ≤ 1 → m ≡ l → t ≡ s → Shuffled n l s m t
+shuffled-none zero l m s t _ e f = (e, f)
+shuffled-none (suc zero) l m s t _ e f = (e, f)
+shuffled-none (suc (suc j)) l m s t small _ _ = absurd (omega small)
+
+-- Where the loop ends: after all steps
+pub shuffled-end : {A : Type 0} (i n : ℕ) (l m : List A) (s t : ℕ) → 1 ≤ i → n ≤ i → (1 < i → i ≤ n)
+    → Shuffled i l s m t → Shuffled n l s m t
+shuffled-end i n l m s t one past bound done =
+    let split : (1 < i) ⊎ (i ≤ 1) = omega in
+    let cases : (i ≡ n) ⊎ ((i ≡ 1) × (n ≤ 1)) =
+      elim split [ inl more ↦ inl (omega (bound more, past)) | inr few ↦ inr (omega (few, one), omega (few, past)) ] in
+    elim cases [
+      | inl same ↦ subst (λ x. Shuffled x l s m t) same done
+      | inr first ↦
+        let at_one : Shuffled 1 l s m t = subst (λ x. Shuffled x l s m t) first.0 done in
+        shuffled-none n l m s t first.1 at_one.0 at_one.1
+    ]
+
+-- ---- The places of `choose_multiple`
+
+pub length-upto : (n : ℕ) → length (upto n) ≡ n
+length-upto zero = refl
+length-upto (suc n) = omega (length-append (upto n) [ n ], length-upto n)
+
+pub upto-at : (n i q : ℕ) → get_elem? (upto n) i ≡ Some q → (q ≡ i) × (i < n)
+upto-at zero i q e = absurd (cc e)
+upto-at (suc n) i q e =
+    let bound : i < length (upto n ++ [ n ]) = at_bound (upto n ++ [ n ]) i e in
+    let total : length (upto n ++ [ n ]) ≡ suc n = length-upto (suc n) in
+    let cases : (i < n) ⊎ (i ≡ n) = omega (bound, total) in
+    elim cases [
+      | inl lt ↦
+        let front : get_elem? (upto n ++ [ n ]) i ≡ get_elem? (upto n) i =
+          at_front (upto n) [ n ] i (omega (lt, length-upto n)) in
+        let r = upto-at n i q (sym front ∙ e) in
+        (r.0, omega (r.1))
+      | inr same ↦
+        let back : get_elem? (upto n ++ [ n ]) i ≡ get_elem? [ n ] 0 = at_back (upto n) [ n ] i 0 (omega (same, length-upto n)) in
+        let found : get_elem? [ n ] 0 ≡ Some q = sym back ∙ e in
+        (cc (found, same), omega same)
+    ]
+
+-- What a place of `set p k j` is
+pub at-set : (p : List ℕ) (k j i q : ℕ) → k < length p → get_elem? (set p k j) i ≡ Some q
+    → ((i ≡ k) × (q ≡ j)) ⊎ (¬ (i ≡ k) × (get_elem? p i ≡ Some q))
+at-set p k j i q small e =
+    let cases : (i ≡ k) ⊎ ¬ (i ≡ k) = omega in
+    elim cases [
+      | inl same ↦
+        let there : get_elem? (set p k j) k ≡ Some j = at_set_same p k j small in
+        inl (same, cc (rw same at e, there))
+      | inr other ↦ inr (other, sym (at_set_other p k i j other) ∙ e)
+    ]
+
+pub step-facts : (amount j k : ℕ) (p : List ℕ) → length p ≡ amount → AllBelow j p → Distinct p → (b : Bool) → ltb k amount ≡ b
+    → (length (cond b (set p k j) p) ≡ amount) × AllBelow (suc j) (cond b (set p k j) p) × Distinct (cond b (set p k j) p)
+step-facts amount j k p len below apart false _ = (len, λ i q e. omega (below i q e), apart)
+step-facts amount j k p len below apart true lt =
+    let small : k < length p = grind only (lt, len) in
+    ( length-set p k j ∙ len
+    , (λ i q e. elim (at-set p k j i q small e) [ inl f ↦ omega f.1 | inr f ↦ omega (below i q f.1) ])
+    , (λ a c q ea ec.
+        elim (at-set p k j a q small ea) [
+          | inl fa ↦ elim (at-set p k j c q small ec) [
+              | inl fc ↦ omega (fa.0, fc.0)
+              | inr fc ↦ absurd (omega (fa.1, below c q fc.1))
+            ]
+          | inr fa ↦ elim (at-set p k j c q small ec) [
+              | inl fc ↦ absurd (omega (fc.1, below a q fa.1))
+              | inr fc ↦ apart a c q fa.1 fc.1
+            ]
+        ])
+    )
+
+pub steps-places : (amount m s : ℕ) (places : List ℕ) (state : ℕ) → Steps amount m s places state
+    → (length places ≡ amount) × AllBelow (m + amount) places × Distinct places
+steps-places amount zero s places state st =
+    rw st.0
+      ( length-upto amount
+      , (λ i q e. let r = upto-at amount i q e in omega (r.0, r.1))
+      , (λ a c q ea ec. let ra = upto-at amount a q ea in let rc = upto-at amount c q ec in omega (ra.0, rc.0))
+      )
+steps-places amount (suc m) s places state st =
+    let ih = steps-places amount m s st.0 st.1 st.3 in
+    let f = step-facts amount (m + amount) st.2 st.0 ih.0 ih.1 ih.2 (ltb st.2 amount) refl in
+    rw st.5 (f.0, (λ i q e. omega (f.1 i q e)), f.2)
+
+pub reserve-places : (b : Bool) (amount n s : ℕ) (places : List ℕ) (state : ℕ) → ltb n amount ≡ b
+    → reserve b amount n s places state
+    → (length places ≡ cond b n amount) × AllBelow n places × Distinct places
+reserve-places true amount n s places state _ r =
+    rw r.0
+      ( length-upto n
+      , (λ i q e. let x = upto-at n i q e in omega (x.0, x.1))
+      , (λ a c q ea ec. let ra = upto-at n a q ea in let rc = upto-at n c q ec in omega (ra.0, rc.0))
+      )
+reserve-places false amount n s places state ge r =
+    let enough : amount ≤ n = grind only (ge) in
+    let f = steps-places amount (n - amount) s places state r in
+    (f.0, (λ i q e. omega (f.1 i q e, enough)), f.2)
+
+-- The promise of `choose_multiple`: as many places as asked for, or all n if there are fewer, each below n, none twice.
+pub reserved-places : (amount n s : ℕ) (places : List ℕ) (state : ℕ) → Reserved amount n s places state
+    → (length places ≡ cond (ltb n amount) n amount) × AllBelow n places × Distinct places
+reserved-places amount n s places state = reserve-places (ltb n amount) amount n s places state refl
+
+-- ---- Characters
+
+pub scalar-true : (n : ℕ) → IsScalar n → scalar n ≡ true
+scalar-true n (inl low) = grind only (low)
+scalar-true n (inr high) = grind only (high.0, high.1)
+
+pub scalar-is : (n : ℕ) → scalar n ≡ true → IsScalar n
+scalar-is n e =
+    let cases : (n < 0xd800) ⊎ (0xd800 ≤ n) = omega in
+    elim cases [
+      | inl low ↦ inl low
+      | inr high ↦ inr (grind only (e, high), grind only (e, high))
+    ]
+
+pub checked-some : (n : ℕ) → IsScalar n → checked n ≡ Some n
+checked-some n is = rw (scalar-true n is) refl
+
+pub checked-none : (n : ℕ) (r : Option ℕ) → ((c : ℕ) → (r ≡ Some c) ↔ ((c ≡ n) × IsScalar n)) → r ≡ None
+    → checked n ≡ None
+checked-none n r iff none = go (scalar n) refl
+  where
+    go : (b : Bool) → scalar n ≡ b → checked n ≡ None
+    go false e = rw e refl
+    go true e = absurd (cc (none, (iff n).1 (refl, scalar-is n e)))
+
+-- ---- The promises of the ranges and of `shuffle`
+
+-- A pick of lo..=hi lies in lo..=hi.
+pub picked-inside : (w : Width) (top lo hi s value state : ℕ) → lo ≤ hi → hi ≤ top → Picked w top lo hi s value state
+    → (lo ≤ value) × (value ≤ hi)
+picked-inside w top lo hi s value state ordered small = go (eqb lo 0 && eqb hi top) refl
+  where
+    go : (b : Bool) → (eqb lo 0 && eqb hi top) ≡ b → pick (eqb lo 0 && eqb hi top) w top lo hi s value state
+      → (lo ≤ value) × (value ≤ hi)
+    go true full p =
+      let r = rw full at p in
+      let m : draw w 0 s % suc top < suc top = mod-lt _ omega in
+      let ends : (lo ≡ 0) × (hi ≡ top) = grind only (full) in
+      (omega ends.0, omega (r.0, m, ends.1))
+    go false part p =
+      let r = rw part at p in
+      let m = below-lt w (suc (hi - lo)) s r.0 state r.1 omega in
+      (omega r.2, omega (r.2, m, ordered))
+
+-- A number of a range that isn't empty lies between its ends, as `ends` finds them.
+pub ranged-inside : (w : Width) (top s value state : ℕ) (b e : Bound ℕ) (p : ℕ × ℕ)
+    → ends top b e ≡ Some p → p.1 ≤ top → Ranged (ends top b e) w top s value state
+    → (p.0 ≤ value) × (value ≤ p.1)
+ranged-inside w top s value state b e p found small r =
+    picked-inside w top p.0 p.1 s value state (ends-ordered top b e p found) small (rw found at r)
+
+-- `shuffle` gives a permutation of the items.
+pub shuffled-perm : {A : Type 0} (n : ℕ) (l : List A) (s : ℕ) (l' : List A) (s' : ℕ) → Shuffled n l s l' s' → Perm l' l
+shuffled-perm zero l s l' s' sh = rw sh.0 (Perm.refl l)
+shuffled-perm (suc zero) l s l' s' sh = rw sh.0 (Perm.refl l)
+shuffled-perm (suc (suc j)) l s l' s' sh =
+    let prev = shuffled-perm (suc j) l s sh.0 sh.1 sh.3 in
+    let sw = sh.5 in
+    Perm.trans (rw sw.4 (swap_permutes sh.0 (suc j) sh.2 sw.2 sw.3)) prev

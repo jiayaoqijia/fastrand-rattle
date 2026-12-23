@@ -1,0 +1,33 @@
+-- Copyright 2026 The fastrand-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Sequences.Slice.Bound use Included
+from Rattle.example.crate.needs use deal-returns-goal, roll-returns-goal
+from Rattle.fastrand.specs use w64
+from Rattle.fastrand.specs.Lemmas use ranged-inside, shuffled-perm
+from RattleGenerated.Prelude use length, refl, ℕ, ◌≡◌
+from std.Path use ap, ◌∙◌
+
+pub ruleset default_tactic = (auto)
+
+-- A roll is one of 1 to 6, by the law that a number of a range lies between its ends.
+pub roll-returns {𝓁} : roll-returns-goal {𝓁}
+roll-returns known =
+    let r = known.u64.ensures.value in
+    let made = known.new.ensures.value in
+    let b_is : r.0 ≡ Included 1 = r.2 ∙ ap Included made.0 in
+    let e_is : r.1 ≡ Included 6 = rw (made.1, made.2) at r.3 in
+    let ranged = rw (b_is, e_is) at r.4 in
+    ranged-inside w64 18446744073709551615 known.args.rng.old known.u64.result known.args.rng.new (Included 1) (Included 6)
+      (1, 6) refl omega ranged
+
+-- A deal is a permutation of the deck, by the law of `shuffle`.
+pub deal-returns {𝓁} : deal-returns-goal {𝓁}
+deal-returns known =
+    rw known.end-deck
+      (shuffled-perm (length known.args.deck.old) known.args.deck.old known.args.rng.old known.borrow-shuffle.new
+        known.args.rng.new known.shuffle.ensures.value)

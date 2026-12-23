@@ -1,0 +1,934 @@
+// Copyright 2026 The fastrand-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! A fast generator of random numbers that are not for secrets: WyRand, as the Rust crate `fastrand` 2.5.0 has it.
+//!
+//! A contract sees the generator's state, one number below 2 ^ 64, and says what each function gives in terms of the
+//! words that `specs.word` draws from it.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod global_rng;
+pub use global_rng::*;
+
+use std::marker::Model;
+use std::ops::{Bound, RangeBounds};
+
+ghost { from Rattle.core.specs.Sequences.Slice.Bound use read };
+ghost { from native.List use get_elem? };
+ghost { from std.List use map };
+
+const WY_CONST_0: u64 = 0x2d35_8dcc_aa6c_78a5;
+const WY_CONST_1: u64 = 0x8bb8_4b93_962e_acc9;
+const TWO_64: u128 = 1 << 64;
+const TWO_32: u64 = 1 << 32;
+const SURROGATE_START: u32 = 0xd800;
+const SURROGATE_LEN: u32 = 0x800;
+/// 2 ^ -63, as the crate writes it
+const MUL_64: f64 = 1.0 / 9223372036854775808.0;
+
+/// A random number generator. Its state is its seed, which each draw moves on.
+#[derive(PartialEq, Eq, Drop)]
+pub struct Rng(u64);
+
+impl Model for Rng {
+    ghost Value = { ℕ };
+    ghost Rng = { λ seed. seed };
+}
+
+/// A generator with the same seed, as in the crate
+impl Clone for Rng {
+    fn clone(&self) -> Rng {
+        Rng::with_seed(self.0)
+    }
+}
+
+impl Rng {
+    /// The next word
+    #[inline]
+    fn gen_u64(&mut self) -> u64
+        ensures value { result ≡ specs.word 0 self.old }
+        ensures next { self.new ≡ specs.after 1 self.old }
+    {
+        let s = self.0.wrapping_add(WY_CONST_0);
+        self.0 = s;
+        let t = (s as u128) * ((s ^ WY_CONST_1) as u128);
+        ((t % TWO_64) as u64) ^ ((t >> 64) as u64)
+    }
+
+    /// The low half of the next word
+    #[inline]
+    fn gen_u32(&mut self) -> u32
+        ensures value { result ≡ specs.draw specs.w32 0 self.old }
+        ensures next { self.new ≡ specs.after 1 self.old }
+    {
+        (self.gen_u64() % TWO_32) as u32
+    }
+
+    /// Two words, the first one high
+    #[inline]
+    fn gen_u128(&mut self) -> u128
+        ensures value { result ≡ specs.draw specs.w128 0 self.old }
+        ensures next { self.new ≡ specs.after 2 self.old }
+    {
+        let high = self.gen_u64() as u128;
+        let low = self.gen_u64() as u128;
+        high * TWO_64 + low
+    }
+
+    /// A number below `n`, by Lemire's method: a draw is refused while its low part is below `2 ^ 32 % n`.
+    #[inline]
+    fn gen_mod_u32(&mut self, n: u32) -> u32
+        requires { 0 < n }
+        total_if { ⊥ }
+        panics_only_if { ⊥ }
+        ensures { specs.Below specs.w32 n self.old result self.new }
+    {
+        let mut r = self.gen_u32();
+        let mut hi = mul_high_u32(r, n);
+        let mut lo = r.wrapping_mul(n);
+        if lo < n {
+            let t = n.wrapping_neg() % n;
+            while lo < t {
+                r = self.gen_u32();
+                hi = mul_high_u32(r, n);
+                lo = r.wrapping_mul(n);
+            }
+        }
+        hi
+    }
+
+    /// A number below `n`, by Lemire's method: a draw is refused while its low part is below `2 ^ 64 % n`.
+    #[inline]
+    fn gen_mod_u64(&mut self, n: u64) -> u64
+        requires { 0 < n }
+        total_if { ⊥ }
+        panics_only_if { ⊥ }
+        ensures { specs.Below specs.w64 n self.old result self.new }
+    {
+        let mut r = self.gen_u64();
+        let mut hi = mul_high_u64(r, n);
+        let mut lo = r.wrapping_mul(n);
+        if lo < n {
+            let t = n.wrapping_neg() % n;
+            while lo < t {
+                r = self.gen_u64();
+                hi = mul_high_u64(r, n);
+                lo = r.wrapping_mul(n);
+            }
+        }
+        hi
+    }
+
+    /// A number below `n`, by Lemire's method: a draw is refused while its low part is below `2 ^ 128 % n`.
+    #[inline]
+    fn gen_mod_u128(&mut self, n: u128) -> u128
+        requires { 0 < n }
+        total_if { ⊥ }
+        panics_only_if { ⊥ }
+        ensures { specs.Below specs.w128 n self.old result self.new }
+    {
+        let mut r = self.gen_u128();
+        let mut hi = mul_high_u128(r, n);
+        let mut lo = r.wrapping_mul(n);
+        if lo < n {
+            let t = n.wrapping_neg() % n;
+            while lo < t {
+                r = self.gen_u128();
+                hi = mul_high_u128(r, n);
+                lo = r.wrapping_mul(n);
+            }
+        }
+        hi
+    }
+
+    /// A number of low..=high, for a type whose greatest number is `top`, from draws of 32 bits
+    #[inline]
+    fn pick32(&mut self, low: u32, high: u32, top: u32) -> u32
+        requires { low ≤ high }
+        requires { high ≤ top }
+        total_if { ⊥ }
+        panics_only_if { ⊥ }
+        ensures { specs.Picked specs.w32 top low high self.old result self.new }
+    {
+        if low == 0 && high == top {
+            ((self.gen_u32() as u64) % (top as u64 + 1)) as u32
+        } else {
+            let len = high.wrapping_sub(low).wrapping_add(1);
+            low.wrapping_add(self.gen_mod_u32(len))
+        }
+    }
+
+    /// A number of low..=high, from draws of 64 bits
+    #[inline]
+    fn pick64(&mut self, low: u64, high: u64) -> u64
+        requires { low ≤ high }
+        total_if { ⊥ }
+        panics_only_if { ⊥ }
+        ensures { specs.Picked specs.w64 18446744073709551615 low high self.old result self.new }
+    {
+        if low == u64::MIN && high == u64::MAX {
+            self.gen_u64()
+        } else {
+            let len = high.wrapping_sub(low).wrapping_add(1);
+            low.wrapping_add(self.gen_mod_u64(len))
+        }
+    }
+
+    /// A number of low..=high, from draws of 128 bits
+    #[inline]
+    fn pick128(&mut self, low: u128, high: u128) -> u128
+        requires { low ≤ high }
+        total_if { ⊥ }
+        panics_only_if { ⊥ }
+        ensures { specs.Picked specs.w128 340282366920938463463374607431768211455 low high self.old result self.new }
+    {
+        if low == u128::MIN && high == u128::MAX {
+            self.gen_u128()
+        } else {
+            let len = high.wrapping_sub(low).wrapping_add(1);
+            low.wrapping_add(self.gen_mod_u128(len))
+        }
+    }
+
+    /// Fills the slice with random bytes: each 8 bytes are one word, in native order, and the last word is cut.
+    #[inline]
+    pub fn fill(&mut self, slice: &mut [u8])
+        ensures bytes { (i : ℕ) → i < length slice.old → get_elem? slice.new i ≡ Some (specs.byte_at self.old i) }
+        ensures next { self.new ≡ specs.advanced ((length slice.old + 7) / 8) self.old }
+    {
+        let len = slice.len();
+        let mut word = 0u64;
+        let mut i = 0;
+        while i < len {
+            if i % 8 == 0 {
+                word = self.gen_u64();
+            }
+            slice[i] = ((word >> (8 * (i % 8))) % 256) as u8;
+            i += 1;
+        }
+    }
+
+    /// The places of `n` items that `choose_multiple` takes, by a reservoir: the first `amount` places, then each
+    /// later place j replaces the one at k, drawn below j + 1, if k is below `amount`.
+    #[inline]
+    pub fn choose_places(&mut self, n: usize, amount: usize) -> Vec<usize>
+        total_if { ⊥ }
+        panics_only_if { ⊥ }
+        ensures { specs.Reserved amount n self.old result self.new }
+    {
+        let mut reservoir = Vec::new();
+        let mut i = 0;
+        while i < n && i < amount {
+            reservoir.push(i);
+            i += 1;
+        }
+        if i == amount {
+            let mut j = amount;
+            while j < n {
+                // The crate takes `usize(0..j + 1)`, which is this choice.
+                let k = self.gen_mod_u64(j as u64 + 1) as usize;
+                if k < amount {
+                    reservoir[k] = j;
+                }
+                j += 1;
+            }
+        }
+        reservoir
+    }
+
+    /// `amount` items at different places, or all of them if there are fewer. It takes a slice, where the crate takes
+    /// any iterator.
+    #[inline]
+    pub fn choose_multiple<T: Copy>(&mut self, source: &[T], amount: usize) -> Vec<T>
+        total_if { ⊥ }
+        panics_only_if { ⊥ }
+        ensures {
+            (places : _) × specs.Reserved amount (length source.now) self.old places self.new
+              × (map Some result ≡ map (λ p. get_elem? source.now p) places)
+        }
+    {
+        let places = self.choose_places(source.len(), amount);
+        let count = places.len();
+        let mut chosen = Vec::new();
+        let mut i = 0;
+        while i < count {
+            let p = places[i];
+            chosen.push(source[p]);
+            i += 1;
+        }
+        chosen
+    }
+
+    /// A random character in the range. It panics if the range is empty.
+    #[inline]
+    pub fn char<R: RangeBounds<char> + Drop>(&mut self, range: R) -> char
+        total_if { ⊥ }
+        panics_only_if {
+            ((b e : _) × R-RangeBounds.starts_at range b × R-RangeBounds.ends_at range e × (specs.char_ends b e ≡ None))
+            ⊎ R-RangeBounds.start_bound-allows this-call (record { now = range }) panic
+            ⊎ R-RangeBounds.end_bound-allows this-call (record { now = range }) panic
+            ⊎ R-Drop.drop-allows this-call range panic
+        }
+        ensures {
+            (b e : _) × R-RangeBounds.starts_at range b × R-RangeBounds.ends_at range e
+              × specs.CharRanged (specs.char_ends b e) self.old result self.new
+        }
+    {
+        let (low, high) = char_ends(range.start_bound(), range.end_bound());
+        let gap = if low < SURROGATE_START && high >= SURROGATE_START { SURROGATE_LEN } else { 0 };
+        let range = high - low - gap;
+        // The crate takes `u32(0..=range)`, which is this choice.
+        let mut val = self.gen_mod_u32(range + 1) + low;
+        if val >= SURROGATE_START {
+            val += gap;
+        }
+        match char::from_u32(val) {
+            Some(c) => c,
+            None => panic!("not a character"),
+        }
+    }
+
+    /// A random `f64` in 0..1: the top 63 bits of a word, rounded to the nearest float, times 2 ^ -63, drawn again
+    /// while it is 1.
+    #[partial]
+    #[inline]
+    pub fn f64(&mut self) -> f64 {
+        loop {
+            let x = self.f64_inclusive();
+            if x < 1.0 {
+                return x;
+            }
+        }
+    }
+
+    /// A random `f64` in 0..=1
+    #[partial]
+    #[inline]
+    pub fn f64_inclusive(&mut self) -> f64 {
+        // The crate converts the `u64`; below 2 ^ 63 it rounds as this does.
+        f64::rounded_from((self.gen_u64() >> 1) as i64) * MUL_64
+    }
+
+    /// A generator with this seed
+    #[inline]
+    pub const fn with_seed(seed: u64) -> Self
+        ensures { result ≡ seed }
+    {
+        Rng(seed)
+    }
+
+    /// A new generator, seeded with the next word of this one
+    #[inline]
+    pub fn fork(&mut self) -> Self
+        ensures value { result ≡ specs.word 0 self.old }
+        ensures next { self.new ≡ specs.after 1 self.old }
+    {
+        Rng::with_seed(self.gen_u64())
+    }
+
+    /// Sets the seed.
+    #[inline]
+    pub fn seed(&mut self, seed: u64)
+        ensures { self.new ≡ seed }
+    {
+        self.0 = seed;
+    }
+
+    /// The seed, which is the whole state
+    #[inline]
+    pub fn get_seed(&self) -> u64
+        ensures { result ≡ self.now }
+    {
+        self.0
+    }
+
+    /// A random `bool`: the low bit of a word is 0. The crate takes it from `u8(..)`, which is the same bit.
+    #[inline]
+    pub fn bool(&mut self) -> bool
+        ensures value { result ≡ eqb (specs.word 0 self.old % 2) 0 }
+        ensures next { self.new ≡ specs.after 1 self.old }
+    {
+        self.gen_u32() % 2 == 0
+    }
+
+    /// A random digit in this base, `0`..`9` then `a`..`z`. It panics if the base is 0 or above 36.
+    #[inline]
+    pub fn digit(&mut self, base: u32) -> char
+        total_if { ⊥ }
+        panics_only_if { (base ≡ 0) ⊎ (36 < base) }
+        ensures { specs.Lettered32 base specs.digit_at self.old result self.new }
+    {
+        if base == 0 {
+            panic!("base cannot be zero");
+        }
+        if base > 36 {
+            panic!("base cannot be larger than 36");
+        }
+        // The crate draws `u8(..base as u8)`, which is this choice.
+        let num = self.gen_mod_u32(base) as u8;
+        if num < 10 {
+            (b'0' + num) as char
+        } else {
+            (b'a' + num - 10) as char
+        }
+    }
+
+    /// A random ASCII letter, `A`..`Z` or `a`..`z`
+    #[inline]
+    pub fn alphabetic(&mut self) -> char
+        total_if { ⊥ }
+        panics_only_if { ⊥ }
+        ensures { specs.Lettered 52 specs.alphabetic_at self.old result self.new }
+    {
+        // The crate chooses from the 52 letters, by `usize(0..52)`, which is this choice.
+        let k = self.gen_mod_u64(52) as u8;
+        if k < 26 {
+            (b'A' + k) as char
+        } else {
+            (b'a' + k - 26) as char
+        }
+    }
+
+    /// A random ASCII letter or digit
+    #[inline]
+    pub fn alphanumeric(&mut self) -> char
+        total_if { ⊥ }
+        panics_only_if { ⊥ }
+        ensures { specs.Lettered 62 specs.alphanumeric_at self.old result self.new }
+    {
+        let k = self.gen_mod_u64(62) as u8;
+        if k < 26 {
+            (b'A' + k) as char
+        } else if k < 52 {
+            (b'a' + k - 26) as char
+        } else {
+            (b'0' + k - 52) as char
+        }
+    }
+
+    /// A random lowercase ASCII letter
+    #[inline]
+    pub fn lowercase(&mut self) -> char
+        total_if { ⊥ }
+        panics_only_if { ⊥ }
+        ensures { specs.Lettered 26 (λ k. 97 + k) self.old result self.new }
+    {
+        (b'a' + self.gen_mod_u64(26) as u8) as char
+    }
+
+    /// A random uppercase ASCII letter
+    #[inline]
+    pub fn uppercase(&mut self) -> char
+        total_if { ⊥ }
+        panics_only_if { ⊥ }
+        ensures { specs.Lettered 26 (λ k. 65 + k) self.old result self.new }
+    {
+        (b'A' + self.gen_mod_u64(26) as u8) as char
+    }
+
+    /// An item at random, or `None` if there are none. It takes a slice, where the crate takes any iterator of known
+    /// length.
+    #[inline]
+    pub fn choice<'a, T>(&mut self, items: &'a [T]) -> Option<&'a T>
+        total_if { ⊥ }
+        panics_only_if { ⊥ }
+        ensures none { length items.now ≡ 0 → (result ≡ None) × (self.new ≡ self.old) }
+        ensures some {
+            0 < length items.now → (k : ℕ) × specs.Below specs.w64 (length items.now) self.old k self.new
+              × (r : _) × (result ≡ Some r) × (get_elem? items.now k ≡ Some r.now)
+        }
+    {
+        let len = items.len();
+        if len == 0 {
+            return None;
+        }
+        // The crate takes `usize(0..len)`, which is this choice.
+        let index = self.gen_mod_u64(len as u64) as usize;
+        Some(&items[index])
+    }
+
+    /// Shuffles the slice: for each place i from 1 on, it swaps i with a place at random of 0..=i.
+    #[inline]
+    pub fn shuffle<T>(&mut self, slice: &mut [T])
+        total_if { ⊥ }
+        panics_only_if { ⊥ }
+        ensures { specs.Shuffled (length slice.old) slice.old self.old slice.new self.new }
+    {
+        for i in 1..slice.len() {
+            // The crate takes `usize(..=i)`, which is this choice.
+            let k = self.gen_mod_u64(i as u64 + 1) as usize;
+            slice.swap(i, k);
+        }
+    }
+
+    /// A random `u8` in the range. It panics if the range is empty.
+    #[inline]
+    pub fn u8<R: RangeBounds<u8> + Drop>(&mut self, range: R) -> u8
+        total_if { ⊥ }
+        panics_only_if {
+            ((b e : _) × R-RangeBounds.starts_at range b × R-RangeBounds.ends_at range e × (specs.ends 255 b e ≡ None))
+            ⊎ R-RangeBounds.start_bound-allows this-call (record { now = range }) panic
+            ⊎ R-RangeBounds.end_bound-allows this-call (record { now = range }) panic
+            ⊎ R-Drop.drop-allows this-call range panic
+        }
+        ensures {
+            (b e : _) × R-RangeBounds.starts_at range b × R-RangeBounds.ends_at range e
+              × specs.Ranged (specs.ends 255 b e) specs.w32 255 self.old result self.new
+        }
+    {
+        let (low, high) = ends_u8(range.start_bound(), range.end_bound());
+        self.pick32(low as u32, high as u32, 255) as u8
+    }
+
+    /// A random `u16` in the range. It panics if the range is empty.
+    #[inline]
+    pub fn u16<R: RangeBounds<u16> + Drop>(&mut self, range: R) -> u16
+        total_if { ⊥ }
+        panics_only_if {
+            ((b e : _) × R-RangeBounds.starts_at range b × R-RangeBounds.ends_at range e × (specs.ends 65535 b e ≡ None))
+            ⊎ R-RangeBounds.start_bound-allows this-call (record { now = range }) panic
+            ⊎ R-RangeBounds.end_bound-allows this-call (record { now = range }) panic
+            ⊎ R-Drop.drop-allows this-call range panic
+        }
+        ensures {
+            (b e : _) × R-RangeBounds.starts_at range b × R-RangeBounds.ends_at range e
+              × specs.Ranged (specs.ends 65535 b e) specs.w32 65535 self.old result self.new
+        }
+    {
+        let (low, high) = ends_u16(range.start_bound(), range.end_bound());
+        self.pick32(low as u32, high as u32, 65535) as u16
+    }
+
+    /// A random `u32` in the range. It panics if the range is empty.
+    #[inline]
+    pub fn u32<R: RangeBounds<u32> + Drop>(&mut self, range: R) -> u32
+        total_if { ⊥ }
+        panics_only_if {
+            ((b e : _) × R-RangeBounds.starts_at range b × R-RangeBounds.ends_at range e × (specs.ends 4294967295 b e ≡ None))
+            ⊎ R-RangeBounds.start_bound-allows this-call (record { now = range }) panic
+            ⊎ R-RangeBounds.end_bound-allows this-call (record { now = range }) panic
+            ⊎ R-Drop.drop-allows this-call range panic
+        }
+        ensures {
+            (b e : _) × R-RangeBounds.starts_at range b × R-RangeBounds.ends_at range e
+              × specs.Ranged (specs.ends 4294967295 b e) specs.w32 4294967295 self.old result self.new
+        }
+    {
+        let (low, high) = ends_u32(range.start_bound(), range.end_bound());
+        self.pick32(low, high, 4294967295)
+    }
+
+    /// A random `u64` in the range. It panics if the range is empty.
+    #[inline]
+    pub fn u64<R: RangeBounds<u64> + Drop>(&mut self, range: R) -> u64
+        total_if { ⊥ }
+        panics_only_if {
+            ((b e : _) × R-RangeBounds.starts_at range b × R-RangeBounds.ends_at range e × (specs.ends 18446744073709551615 b e ≡ None))
+            ⊎ R-RangeBounds.start_bound-allows this-call (record { now = range }) panic
+            ⊎ R-RangeBounds.end_bound-allows this-call (record { now = range }) panic
+            ⊎ R-Drop.drop-allows this-call range panic
+        }
+        ensures {
+            (b e : _) × R-RangeBounds.starts_at range b × R-RangeBounds.ends_at range e
+              × specs.Ranged (specs.ends 18446744073709551615 b e) specs.w64 18446744073709551615 self.old result self.new
+        }
+    {
+        let (low, high) = ends_u64(range.start_bound(), range.end_bound());
+        self.pick64(low, high)
+    }
+
+    /// A random `u128` in the range. It panics if the range is empty.
+    #[inline]
+    pub fn u128<R: RangeBounds<u128> + Drop>(&mut self, range: R) -> u128
+        total_if { ⊥ }
+        panics_only_if {
+            ((b e : _) × R-RangeBounds.starts_at range b × R-RangeBounds.ends_at range e × (specs.ends 340282366920938463463374607431768211455 b e ≡ None))
+            ⊎ R-RangeBounds.start_bound-allows this-call (record { now = range }) panic
+            ⊎ R-RangeBounds.end_bound-allows this-call (record { now = range }) panic
+            ⊎ R-Drop.drop-allows this-call range panic
+        }
+        ensures {
+            (b e : _) × R-RangeBounds.starts_at range b × R-RangeBounds.ends_at range e
+              × specs.Ranged (specs.ends 340282366920938463463374607431768211455 b e) specs.w128 340282366920938463463374607431768211455 self.old result self.new
+        }
+    {
+        let (low, high) = ends_u128(range.start_bound(), range.end_bound());
+        self.pick128(low, high)
+    }
+
+    /// A random `usize` in the range. It panics if the range is empty.
+    #[inline]
+    pub fn usize<R: RangeBounds<usize> + Drop>(&mut self, range: R) -> usize
+        total_if { ⊥ }
+        panics_only_if {
+            ((b e : _) × R-RangeBounds.starts_at range b × R-RangeBounds.ends_at range e × (specs.ends 18446744073709551615 b e ≡ None))
+            ⊎ R-RangeBounds.start_bound-allows this-call (record { now = range }) panic
+            ⊎ R-RangeBounds.end_bound-allows this-call (record { now = range }) panic
+            ⊎ R-Drop.drop-allows this-call range panic
+        }
+        ensures {
+            (b e : _) × R-RangeBounds.starts_at range b × R-RangeBounds.ends_at range e
+              × specs.Ranged (specs.ends 18446744073709551615 b e) specs.w64 18446744073709551615 self.old result self.new
+        }
+    {
+        let (low, high) = ends_usize(range.start_bound(), range.end_bound());
+        self.pick64(low as u64, high as u64) as usize
+    }
+
+    /// A random `i8` in the range. It panics if the range is empty. The ends are found as places in order (the bits
+    /// with the sign bit flipped), which gives the crate's numbers and its panics.
+    #[inline]
+    pub fn i8<R: RangeBounds<i8> + Drop>(&mut self, range: R) -> i8
+        total_if { ⊥ }
+        panics_only_if {
+            ((b e : _) × R-RangeBounds.starts_at range b × R-RangeBounds.ends_at range e
+              × (specs.ends 255 (specs.offset_bound 8 b) (specs.offset_bound 8 e) ≡ None))
+            ⊎ R-RangeBounds.start_bound-allows this-call (record { now = range }) panic
+            ⊎ R-RangeBounds.end_bound-allows this-call (record { now = range }) panic
+            ⊎ R-Drop.drop-allows this-call range panic
+        }
+        ensures {
+            (b e v : _) × R-RangeBounds.starts_at range b × R-RangeBounds.ends_at range e
+              × specs.SRanged (specs.ends 255 (specs.offset_bound 8 b) (specs.offset_bound 8 e)) specs.w32 8 255 self.old v self.new
+              × (result ≡ specs.signed_of 8 v)
+        }
+    {
+        let (low, high) = ends_off_u8(offset_i8(range.start_bound()), offset_i8(range.end_bound()));
+        let full = low == 0 && high == 255;
+        let x: u32 = self.pick32(low as u32, high as u32, 255);
+        let v = if full { x } else { x ^ 0x80 };
+        (v as u8).cast_signed()
+    }
+
+    /// A random `i16` in the range. It panics if the range is empty. The ends are found as places in order (the bits
+    /// with the sign bit flipped), which gives the crate's numbers and its panics.
+    #[inline]
+    pub fn i16<R: RangeBounds<i16> + Drop>(&mut self, range: R) -> i16
+        total_if { ⊥ }
+        panics_only_if {
+            ((b e : _) × R-RangeBounds.starts_at range b × R-RangeBounds.ends_at range e
+              × (specs.ends 65535 (specs.offset_bound 16 b) (specs.offset_bound 16 e) ≡ None))
+            ⊎ R-RangeBounds.start_bound-allows this-call (record { now = range }) panic
+            ⊎ R-RangeBounds.end_bound-allows this-call (record { now = range }) panic
+            ⊎ R-Drop.drop-allows this-call range panic
+        }
+        ensures {
+            (b e v : _) × R-RangeBounds.starts_at range b × R-RangeBounds.ends_at range e
+              × specs.SRanged (specs.ends 65535 (specs.offset_bound 16 b) (specs.offset_bound 16 e)) specs.w32 16 65535 self.old v self.new
+              × (result ≡ specs.signed_of 16 v)
+        }
+    {
+        let (low, high) = ends_off_u16(offset_i16(range.start_bound()), offset_i16(range.end_bound()));
+        let full = low == 0 && high == 65535;
+        let x: u32 = self.pick32(low as u32, high as u32, 65535);
+        let v = if full { x } else { x ^ 0x8000 };
+        (v as u16).cast_signed()
+    }
+
+    /// A random `i32` in the range. It panics if the range is empty. The ends are found as places in order (the bits
+    /// with the sign bit flipped), which gives the crate's numbers and its panics.
+    #[inline]
+    pub fn i32<R: RangeBounds<i32> + Drop>(&mut self, range: R) -> i32
+        total_if { ⊥ }
+        panics_only_if {
+            ((b e : _) × R-RangeBounds.starts_at range b × R-RangeBounds.ends_at range e
+              × (specs.ends 4294967295 (specs.offset_bound 32 b) (specs.offset_bound 32 e) ≡ None))
+            ⊎ R-RangeBounds.start_bound-allows this-call (record { now = range }) panic
+            ⊎ R-RangeBounds.end_bound-allows this-call (record { now = range }) panic
+            ⊎ R-Drop.drop-allows this-call range panic
+        }
+        ensures {
+            (b e v : _) × R-RangeBounds.starts_at range b × R-RangeBounds.ends_at range e
+              × specs.SRanged (specs.ends 4294967295 (specs.offset_bound 32 b) (specs.offset_bound 32 e)) specs.w32 32 4294967295 self.old v self.new
+              × (result ≡ specs.signed_of 32 v)
+        }
+    {
+        let (low, high) = ends_off_u32(offset_i32(range.start_bound()), offset_i32(range.end_bound()));
+        let full = low == 0 && high == 4294967295;
+        let x: u32 = self.pick32(low, high, 4294967295);
+        let v = if full { x } else { x ^ 0x8000_0000 };
+        (v as u32).cast_signed()
+    }
+
+    /// A random `i64` in the range. It panics if the range is empty. The ends are found as places in order (the bits
+    /// with the sign bit flipped), which gives the crate's numbers and its panics.
+    #[inline]
+    pub fn i64<R: RangeBounds<i64> + Drop>(&mut self, range: R) -> i64
+        total_if { ⊥ }
+        panics_only_if {
+            ((b e : _) × R-RangeBounds.starts_at range b × R-RangeBounds.ends_at range e
+              × (specs.ends 18446744073709551615 (specs.offset_bound 64 b) (specs.offset_bound 64 e) ≡ None))
+            ⊎ R-RangeBounds.start_bound-allows this-call (record { now = range }) panic
+            ⊎ R-RangeBounds.end_bound-allows this-call (record { now = range }) panic
+            ⊎ R-Drop.drop-allows this-call range panic
+        }
+        ensures {
+            (b e v : _) × R-RangeBounds.starts_at range b × R-RangeBounds.ends_at range e
+              × specs.SRanged (specs.ends 18446744073709551615 (specs.offset_bound 64 b) (specs.offset_bound 64 e)) specs.w64 64 18446744073709551615 self.old v self.new
+              × (result ≡ specs.signed_of 64 v)
+        }
+    {
+        let (low, high) = ends_off_u64(offset_i64(range.start_bound()), offset_i64(range.end_bound()));
+        let full = low == 0 && high == 18446744073709551615;
+        let x: u64 = self.pick64(low, high);
+        let v = if full { x } else { x ^ 0x8000_0000_0000_0000 };
+        (v as u64).cast_signed()
+    }
+
+    /// A random `i128` in the range. It panics if the range is empty. The ends are found as places in order (the bits
+    /// with the sign bit flipped), which gives the crate's numbers and its panics.
+    #[inline]
+    pub fn i128<R: RangeBounds<i128> + Drop>(&mut self, range: R) -> i128
+        total_if { ⊥ }
+        panics_only_if {
+            ((b e : _) × R-RangeBounds.starts_at range b × R-RangeBounds.ends_at range e
+              × (specs.ends 340282366920938463463374607431768211455 (specs.offset_bound 128 b) (specs.offset_bound 128 e) ≡ None))
+            ⊎ R-RangeBounds.start_bound-allows this-call (record { now = range }) panic
+            ⊎ R-RangeBounds.end_bound-allows this-call (record { now = range }) panic
+            ⊎ R-Drop.drop-allows this-call range panic
+        }
+        ensures {
+            (b e v : _) × R-RangeBounds.starts_at range b × R-RangeBounds.ends_at range e
+              × specs.SRanged (specs.ends 340282366920938463463374607431768211455 (specs.offset_bound 128 b) (specs.offset_bound 128 e)) specs.w128 128 340282366920938463463374607431768211455 self.old v self.new
+              × (result ≡ specs.signed_of 128 v)
+        }
+    {
+        let (low, high) = ends_off_u128(offset_i128(range.start_bound()), offset_i128(range.end_bound()));
+        let full = low == 0 && high == 340282366920938463463374607431768211455;
+        let x: u128 = self.pick128(low, high);
+        let v = if full { x } else { x ^ 0x8000_0000_0000_0000_0000_0000_0000_0000 };
+        (v as u128).cast_signed()
+    }
+
+    /// A random `isize` in the range. It panics if the range is empty. The ends are found as places in order (the bits
+    /// with the sign bit flipped), which gives the crate's numbers and its panics.
+    #[inline]
+    pub fn isize<R: RangeBounds<isize> + Drop>(&mut self, range: R) -> isize
+        total_if { ⊥ }
+        panics_only_if {
+            ((b e : _) × R-RangeBounds.starts_at range b × R-RangeBounds.ends_at range e
+              × (specs.ends 18446744073709551615 (specs.offset_bound 64 b) (specs.offset_bound 64 e) ≡ None))
+            ⊎ R-RangeBounds.start_bound-allows this-call (record { now = range }) panic
+            ⊎ R-RangeBounds.end_bound-allows this-call (record { now = range }) panic
+            ⊎ R-Drop.drop-allows this-call range panic
+        }
+        ensures {
+            (b e v : _) × R-RangeBounds.starts_at range b × R-RangeBounds.ends_at range e
+              × specs.SRanged (specs.ends 18446744073709551615 (specs.offset_bound 64 b) (specs.offset_bound 64 e)) specs.w64 64 18446744073709551615 self.old v self.new
+              × (result ≡ specs.signed_of 64 v)
+        }
+    {
+        let (low, high) = ends_off_usize(offset_isize(range.start_bound()), offset_isize(range.end_bound()));
+        let full = low == 0 && high == 18446744073709551615;
+        let x: u64 = self.pick64(low as u64, high as u64);
+        let v = if full { x } else { x ^ 0x8000_0000_0000_0000 };
+        (v as usize).cast_signed()
+    }
+}
+
+/// The least and greatest number of a range. It panics if the range is empty.
+macro_rules! ends {
+    ($name:ident, $t:ty, $top:literal) => {
+        #[inline]
+        fn $name(start: Bound<&$t>, end: Bound<&$t>) -> ($t, $t)
+            panics_only_if { specs.ends $top (read start) (read end) ≡ None }
+            ensures { specs.ends $top (read start) (read end) ≡ Some result }
+        {
+            let low = match start {
+                Bound::Unbounded => 0,
+                Bound::Included(x) => *x,
+                Bound::Excluded(x) => match x.checked_add(1) {
+                    Some(y) => y,
+                    None => panic!("empty range"),
+                },
+            };
+            let high = match end {
+                Bound::Unbounded => <$t>::MAX,
+                Bound::Included(x) => *x,
+                Bound::Excluded(x) => match x.checked_sub(1) {
+                    Some(y) => y,
+                    None => panic!("empty range"),
+                },
+            };
+            if low > high {
+                panic!("empty range");
+            }
+            (low, high)
+        }
+    };
+}
+
+ends!(ends_u8, u8, 255);
+ends!(ends_u16, u16, 65535);
+ends!(ends_u32, u32, 4294967295);
+ends!(ends_u64, u64, 18446744073709551615);
+ends!(ends_u128, u128, 340282366920938463463374607431768211455);
+ends!(ends_usize, usize, 18446744073709551615);
+
+/// The high half of the product
+#[inline]
+fn mul_high_u32(a: u32, b: u32) -> u32
+    ensures { result ≡ a * b / 2 ^ 32 }
+{
+    (((a as u64) * (b as u64)) >> 32) as u32
+}
+
+/// The high half of the product
+#[inline]
+fn mul_high_u64(a: u64, b: u64) -> u64
+    ensures { result ≡ a * b / 2 ^ 64 }
+{
+    (((a as u128) * (b as u128)) >> 64) as u64
+}
+
+/// The high half of the product, from four products of halves
+#[inline]
+fn mul_high_u128(a: u128, b: u128) -> u128
+    ensures { result ≡ a * b / 2 ^ 128 }
+{
+    let a_lo = a % TWO_64;
+    let a_hi = a >> 64;
+    let b_lo = b % TWO_64;
+    let b_hi = b >> 64;
+    let carry = (a_lo * b_lo) >> 64;
+    let carry = ((a_hi * b_lo) % TWO_64 + (a_lo * b_hi) % TWO_64 + carry) >> 64;
+    a_hi * b_hi + ((a_hi * b_lo) >> 64) + ((a_lo * b_hi) >> 64) + carry
+}
+
+/// The same, for bounds given by value
+macro_rules! ends_off {
+    ($name:ident, $t:ty, $top:literal) => {
+        #[inline]
+        fn $name(start: Bound<$t>, end: Bound<$t>) -> ($t, $t)
+            panics_only_if { specs.ends $top start end ≡ None }
+            ensures { specs.ends $top start end ≡ Some result }
+        {
+            let low = match start {
+                Bound::Unbounded => 0,
+                Bound::Included(x) => x,
+                Bound::Excluded(x) => match x.checked_add(1) {
+                    Some(y) => y,
+                    None => panic!("empty range"),
+                },
+            };
+            let high = match end {
+                Bound::Unbounded => <$t>::MAX,
+                Bound::Included(x) => x,
+                Bound::Excluded(x) => match x.checked_sub(1) {
+                    Some(y) => y,
+                    None => panic!("empty range"),
+                },
+            };
+            if low > high {
+                panic!("empty range");
+            }
+            (low, high)
+        }
+    };
+}
+
+ends_off!(ends_off_u8, u8, 255);
+ends_off!(ends_off_u16, u16, 65535);
+ends_off!(ends_off_u32, u32, 4294967295);
+ends_off!(ends_off_u64, u64, 18446744073709551615);
+ends_off!(ends_off_u128, u128, 340282366920938463463374607431768211455);
+ends_off!(ends_off_usize, usize, 18446744073709551615);
+
+/// A bound on a signed number, as a bound on places in order
+macro_rules! offset {
+    ($name:ident, $t:ty, $u:ty, $bits:literal, $sign:literal) => {
+        #[inline]
+        fn $name(bound: Bound<&$t>) -> Bound<$u>
+            ensures { result ≡ specs.offset_bound $bits (read bound) }
+        {
+            match bound {
+                Bound::Unbounded => Bound::Unbounded,
+                Bound::Included(x) => Bound::Included(x.cast_unsigned() ^ $sign),
+                Bound::Excluded(x) => Bound::Excluded(x.cast_unsigned() ^ $sign),
+            }
+        }
+    };
+}
+
+offset!(offset_i8, i8, u8, 8, 0x80);
+offset!(offset_i16, i16, u16, 16, 0x8000);
+offset!(offset_i32, i32, u32, 32, 0x8000_0000);
+offset!(offset_i64, i64, u64, 64, 0x8000_0000_0000_0000);
+offset!(offset_i128, i128, u128, 128, 0x8000_0000_0000_0000_0000_0000_0000_0000);
+offset!(offset_isize, isize, usize, 64, 0x8000_0000_0000_0000);
+
+/// The code, if it is a character
+#[inline]
+fn scalar_of(code: u32) -> Option<u32>
+    ensures { result ≡ specs.checked code }
+{
+    match char::from_u32(code) {
+        Some(c) => Some(c as u32),
+        None => None,
+    }
+}
+
+/// The least character of a range. A `char` is always a scalar, but clauses don't know that, so it is checked.
+#[inline]
+fn char_low(start: Bound<&char>) -> Option<u32>
+    ensures { result ≡ specs.char_low (read start) }
+{
+    match start {
+        Bound::Unbounded => Some(0),
+        Bound::Included(x) => scalar_of(*x as u32),
+        Bound::Excluded(x) => {
+            let x = *x as u32;
+            if scalar_of(x).is_none() {
+                None
+            } else if x == SURROGATE_START - 1 {
+                scalar_of(SURROGATE_START + SURROGATE_LEN)
+            } else {
+                scalar_of(x + 1)
+            }
+        }
+    }
+}
+
+/// The greatest character of a range
+#[inline]
+fn char_high(end: Bound<&char>) -> Option<u32>
+    ensures { result ≡ specs.char_high (read end) }
+{
+    match end {
+        Bound::Unbounded => Some(0x10ffff),
+        Bound::Included(x) => scalar_of(*x as u32),
+        Bound::Excluded(x) => {
+            let x = *x as u32;
+            if x == 0 || scalar_of(x).is_none() {
+                None
+            } else if x == SURROGATE_START + SURROGATE_LEN {
+                scalar_of(SURROGATE_START - 1)
+            } else {
+                scalar_of(x - 1)
+            }
+        }
+    }
+}
+
+/// The ends of a range of characters, as scalars. It panics if the range is empty.
+#[inline]
+fn char_ends(start: Bound<&char>, end: Bound<&char>) -> (u32, u32)
+    panics_only_if { specs.char_ends (read start) (read end) ≡ None }
+    ensures { specs.char_ends (read start) (read end) ≡ Some result }
+    ensures scalars { (specs.scalar result.0 ≡ true) × (specs.scalar result.1 ≡ true) }
+{
+    let low = match char_low(start) {
+        Some(x) => x,
+        None => panic!("empty range"),
+    };
+    let high = match char_high(end) {
+        Some(x) => x,
+        None => panic!("empty range"),
+    };
+    if low > high {
+        panic!("empty range");
+    }
+    (low, high)
+}

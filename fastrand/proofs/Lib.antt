@@ -1,0 +1,14 @@
+-- Copyright 2026 The fastrand-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Answers
+pub mod Draws
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.fastrand.crate.proofs.Draws use after-one, drawn-accepted, drawn-first, drawn-next, threshold-below
+from Rattle.fastrand.specs.Lemmas use draw-below, picked-le, product-below, shuffled-end, shuffled-step, word-below
+
+pub ruleset default_tactic = (auto, after-one, threshold-below, word-below)
